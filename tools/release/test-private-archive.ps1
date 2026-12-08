@@ -41,7 +41,8 @@ function New-Fixture([string]$Root) {
                 name = $name
                 sha256 = Get-Hash $path
                 size_bytes = (Get-Item -LiteralPath $path).Length
-                authenticode = if ($name.EndsWith('.msi')) { 'PinnedSelfSigned' }
+                authenticode = if ($name.EndsWith('.msi') -and $side.App -ceq 'buyer') { 'Valid' }
+                    elseif ($name.EndsWith('.msi')) { 'PinnedSelfSigned' }
                     elseif ($name.EndsWith('.zip')) { 'ContainedSignedExecutable' }
                     else { 'Ed25519SignedUpdateManifest' }
             }
@@ -165,6 +166,13 @@ try {
         $json.artifact_public_keys_fingerprint = 'e' * 64
         [IO.File]::WriteAllText($p, ($json | ConvertTo-Json -Depth 8))
     }
+    Test-Rejected 'wrong update manifest keyring fingerprint' {
+        param($x)
+        $p = Join-Path $x.Buyer 'release-provenance.json'
+        $json = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+        $json.update_manifest_keyring_fingerprint = 'e' * 64
+        [IO.File]::WriteAllText($p, ($json | ConvertTo-Json -Depth 8))
+    }
     Test-Rejected 'wrong seller artifact signer fingerprint' {
         param($x)
         $p = Join-Path $x.Seller 'release-provenance.json'
@@ -215,7 +223,7 @@ try {
     catch { $rejectedOverlap = $true }
     if (-not $rejectedOverlap) { throw 'Expected private archive preparation to reject output nested in a release input.' }
     Write-Output 'REJECTED as expected: output path overlaps buyer input'
-    Write-Output 'Private archive fixture tests: PASS (1 valid, 18 fail-closed cases).'
+    Write-Output 'Private archive fixture tests: PASS (1 valid, 19 fail-closed cases).'
 } finally {
     $tempRoot = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $resolvedTestRoot = [IO.Path]::GetFullPath($testRoot)
