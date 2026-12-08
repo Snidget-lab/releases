@@ -1,0 +1,40 @@
+name: HEAT3 release configuration preflight
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: heat3-release-preflight
+  cancel-in-progress: false
+
+jobs:
+  read-only-preflight:
+    runs-on: blacksmith-2vcpu-windows-2025
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Require the canonical public coordinator on main
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REPOSITORY -cne 'Snidget-lab/releases') {
+            throw 'Dispatch this preflight only from Snidget-lab/releases.'
+          }
+          if ($env:GITHUB_REF -cne 'refs/heads/main') {
+            throw 'Dispatch this preflight only from the protected main branch.'
+          }
+
+      - name: Check out the public coordinator
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Verify read-only release protections
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          & .\tools\release\assert-production-environments.ps1
