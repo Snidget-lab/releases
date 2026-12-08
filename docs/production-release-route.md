@@ -77,6 +77,14 @@ public coordinator variable `HEAT3_OFFLINE_EXPECTED_PRODUCT_ID`; a missing or
 mismatched value fails closed. The protected signing workflow is still a later
 step and is not part of this preflight.
 
+The same read-only preflight is also callable through `workflow_call` with the
+same required explicit source SHA. It exposes the exact coordinator/source
+SHAs, source run ID and attempt, artifact ID/name/GitHub digest, candidate
+index digest, Product ID, and buyer/seller versions as workflow outputs. A
+future caller must use those outputs as immutable inputs to a fresh signing
+job and repeat artifact download and validation after environment approval;
+the outputs do not grant signing or archive permissions.
+
 The live source state is not release-eligible. Source `main` remains at
 `4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
 [38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)

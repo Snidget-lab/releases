@@ -7,6 +7,46 @@ on:
         description: Full lowercase commit SHA from the private protected main branch
         required: true
         type: string
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Full lowercase commit SHA from the private protected main branch
+        required: true
+        type: string
+    outputs:
+      coordinator_sha:
+        description: Exact public coordinator commit used for the preflight
+        value: ${{ jobs.read-only-preflight.outputs.coordinator_sha }}
+      source_sha:
+        description: Exact eligible private source commit
+        value: ${{ jobs.read-only-preflight.outputs.source_sha }}
+      source_run_id:
+        description: Exact successful protected-main source workflow run
+        value: ${{ jobs.read-only-preflight.outputs.source_run_id }}
+      source_run_attempt:
+        description: Exact attempt of the successful source workflow run
+        value: ${{ jobs.read-only-preflight.outputs.source_run_attempt }}
+      artifact_id:
+        description: Exact private candidate artifact ID
+        value: ${{ jobs.read-only-preflight.outputs.artifact_id }}
+      artifact_name:
+        description: Exact private candidate artifact name
+        value: ${{ jobs.read-only-preflight.outputs.artifact_name }}
+      artifact_digest:
+        description: GitHub SHA-256 digest for the private candidate artifact
+        value: ${{ jobs.read-only-preflight.outputs.artifact_digest }}
+      candidate_index_sha256:
+        description: SHA-256 digest of the validated candidate inventory
+        value: ${{ jobs.read-only-preflight.outputs.candidate_index_sha256 }}
+      product_id:
+        description: Product ID validated against the coordinator configuration
+        value: ${{ jobs.read-only-preflight.outputs.product_id }}
+      buyer_version:
+        description: Buyer package version from the validated candidate
+        value: ${{ jobs.read-only-preflight.outputs.buyer_version }}
+      seller_version:
+        description: Seller package version from the validated candidate
+        value: ${{ jobs.read-only-preflight.outputs.seller_version }}
 
 permissions: {}
 
