@@ -5,17 +5,17 @@
 The owner selected a public buyer coordinator and a separate private seller
 archive.
 
-- Public coordinator: \`Snidget-lab/releases\`. Public stable releases contain
+- Public coordinator: `Snidget-lab/releases`. Public stable releases contain
   only buyer files for the exact Product ID and product-scoped tag.
-- Private archive: \`Snidget-lab/private-releases\`. The seller package and
+- Private archive: `Snidget-lab/private-releases`. The seller package and
   private staging copies remain here. Seller files must never be attached to a
   public release or a public Actions artifact.
-- Source: \`Snidget-lab/heat-toolkit\` remains private. Release inputs must be
+- Source: `Snidget-lab/heat-toolkit` remains private. Release inputs must be
   tied to an exact reviewed source commit and successful required CI.
 - Windows release runner: Blacksmith Windows, as selected by the owner.
 - Approval: the signing and buyer-publication transitions use separate
   protected environments. Both require a reviewer, prevent self-review,
-  forbid administrator bypass, and permit deployments only from \`main\`.
+  forbid administrator bypass, and permit deployments only from `main`.
 
 ## Intended job boundaries
 
@@ -28,12 +28,12 @@ archive.
    trust inputs and protected signing material.
 3. The signing job sends the buyer staging package and seller package to the
    private archive. The archive credential is scoped only to
-   \`Snidget-lab/private-releases\`; seller files are never uploaded to a
+   `Snidget-lab/private-releases`; seller files are never uploaded to a
    public Actions artifact.
 4. A separate buyer-publication job waits for its own approval, reads only the
    buyer staging package from the private archive, verifies its provenance and
    hashes, and then publishes only the exact product-scoped buyer assets to
-   \`Snidget-lab/releases\`.
+   `Snidget-lab/releases`.
 5. Failed checks, missing approvals, absent trust values, unexpected files,
    or mismatched identities stop the run before publication. No job creates a
    public development, fixture-only, or license-disabled build.
@@ -42,12 +42,15 @@ Before the signing job can build, `assert-source-eligibility.ps1` requires a
 full source SHA that is already an ancestor of private `main`, an exact push
 run of `.github/workflows/rust.yml` on that SHA, all six required checks to be
 successful (including `release-secret-scan`), and the source workflow's own
-signer and publisher jobs to be skipped. Its fixtures cover these conditions;
-the current public workflow does not invoke this gate yet. The live source
-state is not release-eligible: candidate `574f9d7` has six successful checks
-but is not yet on `main`; current `main` at `4fd1937` has no successful latest
-push run (`rust-client / Check source hygiene` failed). The gate rejects both
-states.
+signer and publisher jobs to be skipped. Its fixtures cover these conditions.
+The public workflow invokes this read-only gate after the `production-sign`
+environment approval. It requests a repository-scoped read token and does not
+download source files or produce build artifacts.
+
+The live source state is not release-eligible: candidate `574f9d7` has six
+successful checks but is not yet on `main`; current `main` at `4fd1937` has no
+successful latest push run (`rust-client / Check source hygiene` failed). The
+gate rejects both states.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
@@ -55,13 +58,13 @@ archive workflow or grant the archive token access to unrelated repositories.
 ## Current implementation status
 
 This route is selected, but the coordinator is **not ready to sign or publish**.
-The workflow currently being added is a read-only settings preflight. It has no
-build, signing, archive-upload, public-write, release, or tag step.
+The current workflow runs read-only settings and source-eligibility checks.
+It has no build, signing, archive-upload, public-write, release, or tag step.
 
 Live settings read-back confirms that the public repository has the main and
-product-tag rulesets and separate \`production-sign\` and
-\`production-publish\` environments. Both environments require review, block
-self-review and administrator bypass, and are limited to \`main\`. The configured
+product-tag rulesets and separate `production-sign` and
+`production-publish` environments. Both environments require review, block
+self-review and administrator bypass, and are limited to `main`. The configured
 reviewer is currently the repository owner, who cannot approve their own run.
 A second independent reviewer still has to be added before either production
 transition is usable.

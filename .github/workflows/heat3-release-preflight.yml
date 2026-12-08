@@ -2,6 +2,11 @@ name: HEAT3 release configuration preflight
 
 on:
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA of the candidate on the private source main branch
+        required: true
+        type: string
 
 permissions: {}
 
@@ -38,3 +43,44 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           & .\tools\release\assert-production-environments.ps1
+
+  source-eligibility:
+    needs: [read-only-preflight]
+    runs-on: blacksmith-2vcpu-windows-2025
+    environment:
+      name: production-sign
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - name: Require the canonical public coordinator on main
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REPOSITORY -cne 'Snidget-lab/releases' -or $env:GITHUB_REF -cne 'refs/heads/main') {
+            throw 'Source eligibility may run only from Snidget-lab/releases main.'
+          }
+
+      - name: Check out the public coordinator
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Create a source-read-only App token
+        id: source-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HEAT3_SOURCE_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HEAT3_SOURCE_READ_APP_PRIVATE_KEY }}
+          owner: Snidget-lab
+          repositories: heat-toolkit
+          permission-actions: read
+          permission-contents: read
+
+      - name: Require exact protected-main CI eligibility
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          & .\tools\release\assert-source-eligibility.ps1 -SourceSha $env:SOURCE_SHA
