@@ -19,33 +19,45 @@ archive.
 
 ## Intended job boundaries
 
-1. A manual coordinator run checks the public repository, branch, environment
-   protection rules, source commit, source visibility, and exact-head CI before
-   requesting any production credential.
-2. The Windows signing job checks out only the reviewed source commit. Its
-   source-repository token is read-only. After the signing approval, it builds
-   the production buyer and seller packages using only owner-approved public
-   trust inputs and protected signing material.
-3. The signing job sends the buyer staging package and seller package to the
-   private archive. The archive credential is scoped only to
-   `Snidget-lab/private-releases`; seller files are never uploaded to a
-   public Actions artifact.
-4. A separate buyer-publication job waits for its own approval, reads only the
-   buyer staging package from the private archive, verifies its provenance and
-   hashes, and then publishes only the exact product-scoped buyer assets to
-   `Snidget-lab/releases`.
-5. Failed checks, missing approvals, absent trust values, unexpected files,
-   or mismatched identities stop the run before publication. No job creates a
-   public development, fixture-only, or license-disabled build.
+1. The public coordinator's read-only preflight verifies the canonical repository,
+   protected branch, environment rules, exact source commit, required CI, and
+   source visibility. It does not build, sign, or publish.
+2. A secret-free builder in private `Snidget-lab/heat-toolkit` produces the
+   Windows x64 buyer and seller candidate binaries only after the required
+   source checks. It stores them as a private source-repository Actions
+   artifact bound to the exact run ID and source SHA. This builder job and
+   artifact contract are not implemented yet.
+3. After source eligibility passes and the protected `production-sign`
+   approval is granted, a fresh Blacksmith Windows signer checks out only the
+   public coordinator. It downloads the exact private source artifact with a
+   source-read-only token, verifies its run/SHA/digests, and runs only
+   coordinator-owned signing and packaging code. It never checks out or
+   executes source-controlled scripts while signing keys are available.
+4. The signer writes the buyer and seller bundles to an unpublished draft in
+   `Snidget-lab/private-releases` with an App token scoped only to that
+   private repository. The build job receives neither signing keys nor archive
+   write authority.
+5. A separate job waits for `production-publish` approval, reads only the
+   buyer bundle and signed index from the private archive, verifies their
+   identities and digests, then publishes only the exact product-scoped buyer
+   assets to `Snidget-lab/releases` using a destination-scoped write token.
 
-Before the signing job can build, `assert-source-eligibility.ps1` requires a
-full source SHA that is already an ancestor of private `main`, an exact push
-run of `.github/workflows/rust.yml` on that SHA, all six required checks to be
-successful (including `release-secret-scan`), and the source workflow's own
-signer and publisher jobs to be skipped. Its fixtures cover these conditions.
-The public workflow invokes this read-only gate after the `production-sign`
-environment approval. It requests a repository-scoped read token and does not
-download source files or produce build artifacts.
+Missing checks, approvals, trust inputs, artifacts, unexpected files, or
+mismatched identities stop the run before publication. No job creates a public
+development, fixture-only, or license-disabled build. Seller files never enter
+public Actions artifacts or public releases.
+
+`assert-source-eligibility.ps1` currently requires a full source SHA
+already contained in private `main`, an exact push run of
+`.github/workflows/rust.yml` on that SHA, all six required checks to succeed
+(including `release-secret-scan`), and the legacy source signer and publisher
+jobs to be skipped. Its fixtures cover these conditions. It does not yet
+require or verify the private candidate artifact, its source run ID, or its
+digest. Add those checks before connecting a signer. The current coordinator
+invokes source eligibility after the `production-sign` environment approval;
+the final route should expose read-only eligibility evidence first and request
+production-sign approval only for the exact eligible candidate. The existing
+preflight does not download source files or produce build artifacts.
 
 The live source state is not release-eligible: candidate `574f9d7` has six
 successful checks but is not yet on `main`; current `main` at `4fd1937` has no
@@ -90,15 +102,16 @@ verifying the buyer bundle in the separate publication job remains
 unimplemented.
 
 The source-ref integration is proposed in source draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154),
-head `319ce159615a216ce28c1c9af80dce13fb511aeb`. The provenance writer accepts
+head `eb01c8cb6fcda79d167863b82b95163704b5167d`. The provenance writer accepts
 an exact source SHA/ref, and the buyer publisher accepts either
 `refs/heads/main` or the matching legacy version tag. Fixture checks cover both
 refs and reject an unprotected branch; the update-proxy environment test now
 runs in an isolated test process. This change is not in source `main` yet;
 the live eligibility gate must continue to reject the release until the source
-PR merges and the exact post-merge `main` CI succeeds. The coordinator must
-pass `-SourceCommit <source_sha>`, `-SourceRef refs/heads/main`, and the buyer
-version label `-SourceTag vX.Y.Z` explicitly when it calls the source scripts.
+PR merges and the exact post-merge `main` CI succeeds. The coordinator-owned signer must bind provenance to the exact validated
+source SHA and `refs/heads/main`; it must not execute source-controlled
+packaging or signing scripts. The buyer version label remains `vX.Y.Z` without
+a source tag.
 
 ## Current implementation status
 
