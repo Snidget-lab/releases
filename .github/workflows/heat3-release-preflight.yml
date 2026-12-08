@@ -2,6 +2,11 @@ name: HEAT3 release configuration preflight
 
 on:
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full lowercase commit SHA from the private protected main branch
+        required: true
+        type: string
 
 permissions: {}
 
@@ -31,12 +36,17 @@ jobs:
     steps:
       - name: Require the canonical public coordinator on main
         shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           if ($env:GITHUB_REPOSITORY -cne 'Snidget-lab/releases') {
             throw 'Dispatch this preflight only from Snidget-lab/releases.'
           }
           if ($env:GITHUB_REF -cne 'refs/heads/main') {
             throw 'Dispatch this preflight only from the protected main branch.'
+          }
+          if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Provide one full lowercase source commit SHA.'
           }
 
       - name: Check out the public coordinator
@@ -67,8 +77,9 @@ jobs:
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
-          $eligible = & .\tools\release\assert-source-eligibility.ps1
+          $eligible = & .\tools\release\assert-source-eligibility.ps1 -SourceSha $env:SOURCE_SHA
           if (-not $eligible.SourceRunId -or -not $eligible.SourceRunAttempt -or -not $eligible.ArtifactId) {
             throw 'Source eligibility did not return a verified run and artifact identity.'
           }

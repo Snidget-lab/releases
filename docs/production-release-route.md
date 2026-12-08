@@ -57,8 +57,10 @@ mismatched identities stop the run before publication. No job creates a public
 development, fixture-only, or license-disabled build. Seller files never enter
 public Actions artifacts or public releases.
 
-The public coordinator preflight now requires a full source SHA already
-contained in private `main`, an exact successful push run of
+The public coordinator preflight dispatch now requires an explicit full
+lowercase source SHA. It never silently selects whichever `main` happens to be
+current when the workflow starts. The source gate requires that SHA to be
+contained in private `main`, with an exact successful push run of
 `.github/workflows/rust.yml`, all six required checks and
 `release-candidate-build` to succeed, and the source signer and publisher jobs
 to remain skipped. It requires exactly one non-expired SHA-named candidate
