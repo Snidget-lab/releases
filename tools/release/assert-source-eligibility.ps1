@@ -1,12 +1,12 @@
 param(
     [string]$Repository = 'Snidget-lab/heat-toolkit',
-    [Parameter(Mandatory = $true)][string]$SourceSha,
+    [string]$SourceSha = '',
     [string]$ApiRoot = 'https://api.github.com',
     [object]$FixtureState
 )
 
 $ErrorActionPreference = 'Stop'
-if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') {
+if ($SourceSha -and $SourceSha -cnotmatch '^[0-9a-f]{40}$') {
     throw 'Source SHA must be one full lowercase 40-character commit ID.'
 }
 $requiredChecks = @('rust-client','rust-msrv','offline-license-vault','license-admin','hostile-input-fuzz','release-secret-scan')
@@ -14,6 +14,7 @@ $requiredJobs = $requiredChecks + @('release-candidate-build')
 $mustSkip = @('release-sign', 'publish-buyer-release')
 
 function Assert-SourceEligibility([object]$State, [string]$Sha) {
+    if (-not $Sha) { $Sha = [string]$State.default_branch_sha }
     if ($State.repository.full_name -cne 'Snidget-lab/heat-toolkit' -or
         $State.repository.private -ne $true -or
         $State.repository.default_branch -cne 'main') {
@@ -60,7 +61,7 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
     }
     $artifact = $matchingArtifacts[0]
     if ($artifact.expired -ne $false -or [long]$artifact.id -le 0 -or
-        [long]$artifact.size_in_bytes -le 0 -or
+        [long]$artifact.size_in_bytes -le 0 -or [long]$artifact.size_in_bytes -gt 1073741824 -or
         [string]$artifact.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
         [long]$artifact.workflow_run.id -ne [long]$run.id -or
         [string]$artifact.workflow_run.head_sha -cne $Sha -or
@@ -68,12 +69,14 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
         throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run and SHA.'
     }
 
-    Write-Host "Source release eligibility: PASS ($Sha; run $($run.id)/$($run.run_attempt); artifact $($artifact.id); six required checks and candidate builder passed; signer and publisher skipped)."
+    Write-Host 'Source release eligibility and artifact metadata: PASS.'
     return [pscustomobject]@{
+        SourceSha = $Sha
         SourceRunId = [string]$run.id
         SourceRunAttempt = [string]$run.run_attempt
         ArtifactId = [string]$artifact.id
         ArtifactName = [string]$artifact.name
+        ArtifactDigest = [string]$artifact.digest
     }
 }
 
@@ -96,12 +99,19 @@ function Get-GitHubJson([string]$Path) {
         $response = Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $headers
         return $response
     } catch {
-        throw "GitHub API GET '$Path' failed: $($_.Exception.Message)"
+        throw 'A required GitHub source API read failed.'
     }
 }
 
 $repositoryState = Get-GitHubJson "repos/$Repository"
 $defaultBranch = [string]$repositoryState.default_branch
+if (-not $SourceSha) {
+    $branchState = Get-GitHubJson "repos/$Repository/branches/$([Uri]::EscapeDataString($defaultBranch))"
+    $SourceSha = [string]$branchState.commit.sha
+}
+if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'The protected source branch did not resolve to a full commit ID.'
+}
 $encodedSha = [Uri]::EscapeDataString($SourceSha)
 $comparison = Get-GitHubJson "repos/$Repository/compare/$encodedSha...$([Uri]::EscapeDataString($defaultBranch))"
 $runsResponse = Get-GitHubJson "repos/$Repository/actions/runs?head_sha=$encodedSha&event=push&per_page=100"
@@ -111,7 +121,7 @@ $matchingRuns = @($workflowRuns | Where-Object {
     $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
 } | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
 if ($matchingRuns.Count -eq 0) {
-    $state = [pscustomobject]@{ repository = $repositoryState; comparison = $comparison; workflow_runs = @(); jobs = @() }
+    $state = [pscustomobject]@{ repository = $repositoryState; comparison = $comparison; workflow_runs = @(); jobs = @(); default_branch_sha = $SourceSha }
     Assert-SourceEligibility -State $state -Sha $SourceSha
 }
 $run = $matchingRuns[0]
@@ -134,5 +144,6 @@ $state = [pscustomobject]@{
     workflow_runs = $workflowRuns
     jobs = @($jobsResponse.jobs)
     artifacts = @($artifacts.ToArray())
+    default_branch_sha = $SourceSha
 }
 Assert-SourceEligibility -State $state -Sha $SourceSha

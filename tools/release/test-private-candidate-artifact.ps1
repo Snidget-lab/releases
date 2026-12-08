@@ -10,15 +10,35 @@ $testRoot = Join-Path $tempRoot ('heat3-candidate-artifact-test-' + [Guid]::NewG
 $fixtureRoot = Join-Path $testRoot 'fixture'
 
 New-Item -ItemType Directory -Path (Join-Path $fixtureRoot 'buyer'), (Join-Path $fixtureRoot 'seller') -Force | Out-Null
-$fixtureContents = @{
-    'buyer/heat3_povorotnik.exe' = 'buyer-binary-fixture'
-    'buyer/heat-update-helper.exe' = 'update-helper-fixture'
-    'seller/heat-license-manager.exe' = 'seller-binary-fixture'
+
+function New-PeFixture([UInt16]$Machine = 0x8664, [UInt16]$OptionalMagic = 0x20b) {
+    [byte[]]$bytes = New-Object byte[] 512
+    $bytes[0] = 0x4d
+    $bytes[1] = 0x5a
+    [Array]::Copy([BitConverter]::GetBytes([int]0x40), 0, $bytes, 0x3c, 4)
+    $bytes[0x40] = 0x50
+    $bytes[0x41] = 0x45
+    [Array]::Copy([BitConverter]::GetBytes($Machine), 0, $bytes, 0x44, 2)
+    [Array]::Copy([BitConverter]::GetBytes([UInt16]1), 0, $bytes, 0x46, 2)
+    [Array]::Copy([BitConverter]::GetBytes([UInt16]0xf0), 0, $bytes, 0x54, 2)
+    [Array]::Copy([BitConverter]::GetBytes($OptionalMagic), 0, $bytes, 0x58, 2)
+    return ,$bytes
 }
+
+function Set-PeFixture([string]$Root, [string]$RelativePath, [UInt16]$Machine, [UInt16]$OptionalMagic) {
+    $relative = $RelativePath.Replace('/', [IO.Path]::DirectorySeparatorChar)
+    $path = Join-Path $Root $relative
+    [IO.File]::WriteAllBytes($path, (New-PeFixture -Machine $Machine -OptionalMagic $OptionalMagic))
+}
+$fixturePaths = @(
+    'buyer/heat3_povorotnik.exe'
+    'buyer/heat-update-helper.exe'
+    'seller/heat-license-manager.exe'
+)
 $records = [Collections.Generic.List[object]]::new()
-foreach ($relativePath in $fixtureContents.Keys) {
+foreach ($relativePath in $fixturePaths) {
     $path = Join-Path $fixtureRoot $relativePath.Replace('/', '\')
-    $bytes = [Text.Encoding]::UTF8.GetBytes($fixtureContents[$relativePath])
+    $bytes = New-PeFixture
     [IO.File]::WriteAllBytes($path, $bytes)
     $expectedProfile = if ($relativePath.StartsWith('seller/')) { 'seller' } else { 'buyer' }
     $records.Add([ordered]@{
@@ -71,7 +91,12 @@ function Test-Rejected([string]$Name, [scriptblock]$Mutation) {
 }
 
 try {
-    & $guard -CandidateDirectory $fixtureRoot -SourceSha $sha -SourceRunId $runId -SourceRunAttempt $runAttempt -ArtifactId $artifactId -ExpectedProductId $productId | Out-Null
+    $valid = & $guard -CandidateDirectory $fixtureRoot -SourceSha $sha -SourceRunId $runId -SourceRunAttempt $runAttempt -ArtifactId $artifactId -ExpectedProductId $productId
+    $expectedIndexSha = (Get-FileHash -LiteralPath (Join-Path $fixtureRoot 'candidate-index.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($valid.ProductId -cne $productId -or $valid.BuyerVersion -cne '2.0.0' -or
+        $valid.SellerVersion -cne '0.1.0' -or $valid.CandidateIndexSha256 -cne $expectedIndexSha) {
+        throw 'Candidate verifier did not return the exact verified Product ID, versions, and index digest.'
+    }
     Write-Output 'ACCEPTED one exact source-bound buyer/seller candidate without executing binaries'
     Test-Rejected 'wrong source SHA' { param($x) $x.source_commit = ('f' * 40) }
     Test-Rejected 'wrong source repository' { param($x) $x.source_repository = 'other/repository' }
@@ -96,13 +121,30 @@ try {
     Test-Rejected 'wrong indexed file size' { param($x) $x.files[0].size_bytes = 9999 }
     Test-Rejected 'wrong indexed file digest' { param($x) $x.files[1].sha256 = ('f' * 64) }
     Test-Rejected 'wrong binary profile mapping' { param($x) ($x.files | Where-Object { $_.path -ceq 'seller/heat-license-manager.exe' }).profile = 'buyer' }
+    Test-Rejected 'candidate index exceeds 1 MiB' { param($x) $x | Add-Member -NotePropertyName padding -NotePropertyValue ('x' * 1048577) }
+    Test-Rejected 'x86 PE architecture' {
+        param($x, $root)
+        Set-PeFixture -Root $root -RelativePath 'buyer/heat3_povorotnik.exe' -Machine 0x14c -OptionalMagic 0x10b
+        $record = @($x.files | Where-Object { $_.path -ceq 'buyer/heat3_povorotnik.exe' })[0]
+        $path = Join-Path $root 'buyer/heat3_povorotnik.exe'
+        $record.size_bytes = (Get-Item -LiteralPath $path).Length
+        $record.sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    Test-Rejected 'PE32 optional header' {
+        param($x, $root)
+        Set-PeFixture -Root $root -RelativePath 'buyer/heat3_povorotnik.exe' -Machine 0x8664 -OptionalMagic 0x10b
+        $record = @($x.files | Where-Object { $_.path -ceq 'buyer/heat3_povorotnik.exe' })[0]
+        $path = Join-Path $root 'buyer/heat3_povorotnik.exe'
+        $record.size_bytes = (Get-Item -LiteralPath $path).Length
+        $record.sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
     $badInputRejected = $false
     try {
         & $guard -CandidateDirectory $fixtureRoot -SourceSha $sha -SourceRunId $runId -SourceRunAttempt $runAttempt -ArtifactId '0' -ExpectedProductId $productId | Out-Null
     } catch { $badInputRejected = $true }
     if (-not $badInputRejected) { throw 'Expected private candidate verifier to reject a noncanonical artifact ID.' }
     Write-Output 'REJECTED as expected: noncanonical artifact ID'
-    Write-Output 'Private candidate artifact fixtures: PASS (1 valid, 21 fail-closed cases).'
+    Write-Output 'Private candidate artifact fixtures: PASS (1 valid, 24 fail-closed cases).'
 } finally {
     if ([IO.Path]::GetFullPath($testRoot).StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $testRoot)) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force

@@ -13,6 +13,7 @@ $jobs = @(
 $candidateArtifactName = "heat3-private-source-candidate-$sha"
 $state = [pscustomobject]@{
     repository = [pscustomobject]@{ full_name = 'Snidget-lab/heat-toolkit'; private = $true; default_branch = 'main' }
+    default_branch_sha = $sha
     comparison = [pscustomobject]@{ status = 'ahead'; behind_by = 0 }
     workflow_runs = @([pscustomobject]@{
         id = 987654321; run_number = 25; run_attempt = 1
@@ -46,9 +47,13 @@ function Test-Rejected([string]$Name, [scriptblock]$Mutation, [string]$Candidate
 
 $eligible = & $guard -SourceSha $sha -FixtureState $state
 if ($eligible.SourceRunId -cne '987654321' -or $eligible.SourceRunAttempt -cne '1' -or
-    $eligible.ArtifactId -cne '135792468' -or $eligible.ArtifactName -cne $candidateArtifactName) {
+    $eligible.SourceSha -cne $sha -or $eligible.ArtifactId -cne '135792468' -or
+    $eligible.ArtifactName -cne $candidateArtifactName -or
+    $eligible.ArtifactDigest -cne [string]$state.artifacts[0].digest) {
     throw 'Source eligibility returned a run or artifact identity different from the validated fixture.'
 }
+$resolvedFromMain = & $guard -FixtureState $state
+if ($resolvedFromMain.SourceSha -cne $sha) { throw 'Source eligibility did not resolve the protected default branch SHA.' }
 Write-Output 'ACCEPTED one exact main push run with six green checks, a successful candidate build, a source-bound artifact, and skipped production jobs'
 Test-Rejected 'public source repository' { param($x) $x.repository.private = $false }
 Test-Rejected 'wrong default branch' { param($x) $x.repository.default_branch = 'release' }
@@ -67,6 +72,7 @@ Test-Rejected 'candidate artifact is duplicated' { param($x) $x.artifacts = @($x
 Test-Rejected 'candidate artifact belongs to another run' { param($x) $x.artifacts[0].workflow_run.id = 987654322 }
 Test-Rejected 'candidate artifact belongs to another commit' { param($x) $x.artifacts[0].workflow_run.head_sha = ('f' * 40) }
 Test-Rejected 'candidate artifact has no GitHub digest' { param($x) $x.artifacts[0].digest = '' }
+Test-Rejected 'candidate artifact exceeds the size limit' { param($x) $x.artifacts[0].size_in_bytes = 1073741825 }
 Test-Rejected 'candidate artifact expired' { param($x) $x.artifacts[0].expired = $true }
 Test-Rejected 'newer exact-SHA main run failed' {
     param($x)
@@ -78,4 +84,4 @@ Test-Rejected 'newer exact-SHA main run failed' {
     $x.workflow_runs = @($x.workflow_runs[0], $latest)
 }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 20 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 21 fail-closed cases).'

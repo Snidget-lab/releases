@@ -15,6 +15,12 @@ $buyerArtifactKeyFingerprint = 'b' * 64
 $sellerArtifactKeyFingerprint = 'c' * 64
 $updateKeyringFingerprint = 'd' * 64
 $updateManifestKeyId = 'heat3-update-1'
+$originalArchiveToken = [Environment]::GetEnvironmentVariable('HEAT3_PRIVATE_ARCHIVE_TOKEN', 'Process')
+$priorGlobalInvokeWebRequest = Get-Item -Path 'Function:\global:Invoke-WebRequest' -ErrorAction SilentlyContinue
+$hadGlobalArchiveMockState = Test-Path -LiteralPath 'Variable:\global:ArchiveMockState'
+if ($hadGlobalArchiveMockState) { $priorGlobalArchiveMockState = $global:ArchiveMockState }
+$hadGlobalArchiveResponseBuilder = Test-Path -LiteralPath 'Variable:\global:ArchiveMockResponseBuilder'
+if ($hadGlobalArchiveResponseBuilder) { $priorGlobalArchiveResponseBuilder = $global:ArchiveMockResponseBuilder }
 
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
@@ -104,6 +110,125 @@ function Test-Rejected([string]$Name, [scriptblock]$Mutation, [string]$Sha = $so
     Write-Output "REJECTED as expected: $Name"
 }
 
+$global:ArchiveMockState = $null
+function Set-ArchiveApiMock([string]$Mode, [string]$ArchiveDirectory) {
+    $global:ArchiveMockState = [pscustomobject]@{
+        Mode = $Mode
+        ArchiveDirectory = $ArchiveDirectory
+        RepositoryReads = 0
+        Uploads = 0
+        Calls = [Collections.Generic.List[object]]::new()
+        CreatedRelease = $null
+    }
+    $global:ArchiveMockResponseBuilder = {
+        param([int]$StatusCode, [object]$Data)
+        [pscustomobject]@{
+            StatusCode = $StatusCode
+            Content = ($Data | ConvertTo-Json -Depth 20 -Compress)
+        }
+    }
+    Set-Item -Path 'Function:\global:Invoke-WebRequest' -Value $archiveHttpMock -Force
+    $env:HEAT3_PRIVATE_ARCHIVE_TOKEN = 'fixture-only-token'
+}
+
+$archiveHttpMock = {
+    [CmdletBinding()]
+    param(
+        [string]$Method,
+        [string]$Uri,
+        [hashtable]$Headers,
+        [string]$Body,
+        [string]$ContentType,
+        [string]$InFile,
+        [int]$TimeoutSec,
+        [int]$MaximumRedirection,
+        [switch]$SkipHttpErrorCheck
+    )
+    if (-not $global:ArchiveMockState) { throw 'Unexpected real or uninitialized archive HTTP request.' }
+    $uriValue = [uri]$Uri
+    $path = $uriValue.AbsolutePath
+    $global:ArchiveMockState.Calls.Add([pscustomobject]@{ Method = $Method; Path = $path })
+
+    if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases') {
+        $global:ArchiveMockState.RepositoryReads++
+        $private = $true
+        $defaultBranch = 'main'
+        if ($global:ArchiveMockState.RepositoryReads -ge 2 -and $global:ArchiveMockState.Mode -ceq 'repo-public-after-upload') { $private = $false }
+        if ($global:ArchiveMockState.RepositoryReads -ge 2 -and $global:ArchiveMockState.Mode -ceq 'repo-branch-changed-after-upload') { $defaultBranch = 'release' }
+        return (& $global:ArchiveMockResponseBuilder 200 ([pscustomobject]@{
+            full_name = 'Snidget-lab/private-releases'
+            private = $private
+            archived = $false
+            default_branch = $defaultBranch
+        }))
+    }
+    if ($Method -ceq 'GET' -and $path -match '/releases/tags/') {
+        return (& $global:ArchiveMockResponseBuilder 404 ([pscustomobject]@{ message = 'Not Found' }))
+    }
+    if ($Method -ceq 'GET' -and $path -match '/git/ref/tags/') {
+        return (& $global:ArchiveMockResponseBuilder 404 ([pscustomobject]@{ message = 'Not Found' }))
+    }
+    if ($Method -ceq 'POST' -and $path -ceq '/repos/Snidget-lab/private-releases/releases') {
+        $requestBody = $Body | ConvertFrom-Json
+        $target = [string]$requestBody.target_commitish
+        if ($global:ArchiveMockState.Mode -ceq 'create-target-mismatch') { $target = 'release' }
+        $global:ArchiveMockState.CreatedRelease = [pscustomobject]@{
+            id = 9001
+            tag_name = [string]$requestBody.tag_name
+            target_commitish = $target
+            draft = [bool]$requestBody.draft
+            prerelease = [bool]$requestBody.prerelease
+            upload_url = 'https://uploads.github.com/repos/Snidget-lab/private-releases/releases/9001/assets{?name,label}'
+            assets = @()
+        }
+        return (& $global:ArchiveMockResponseBuilder 201 $global:ArchiveMockState.CreatedRelease)
+    }
+    if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'uploads.github.com') {
+        if (-not (Test-Path -LiteralPath $InFile -PathType Leaf)) { throw 'Mock upload input is missing.' }
+        if ($global:ArchiveMockState.Mode -ceq 'upload-transport-failure') { throw 'Fixture upload transport failure with private URL.' }
+        $global:ArchiveMockState.Uploads++
+        return (& $global:ArchiveMockResponseBuilder 201 ([pscustomobject]@{ state = 'uploaded' }))
+    }
+    if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases/releases/9001') {
+        $release = $global:ArchiveMockState.CreatedRelease
+        if (-not $release) { throw 'Mock release read-back occurred before release creation.' }
+        $target = [string]$release.target_commitish
+        if ($global:ArchiveMockState.Mode -ceq 'final-target-mismatch') { $target = 'release' }
+        $assets = @(
+            Get-ChildItem -LiteralPath $global:ArchiveMockState.ArchiveDirectory -File | ForEach-Object {
+                $digest = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($global:ArchiveMockState.Mode -ceq 'remote-digest-mismatch') { $digest = 'f' * 64 }
+                [pscustomobject]@{ name = $_.Name; size = $_.Length; digest = "sha256:$digest"; state = 'uploaded' }
+            }
+        )
+        $readback = [pscustomobject]@{
+            id = $release.id
+            tag_name = $release.tag_name
+            target_commitish = $target
+            draft = $release.draft
+            prerelease = $release.prerelease
+            assets = $assets
+        }
+        return (& $global:ArchiveMockResponseBuilder 200 $readback)
+    }
+    throw "Unexpected mocked archive request: $Method $path"
+}
+
+function Invoke-MockedArchivePublish([string]$ArchiveDirectory) {
+    & $publish -ArchiveDirectory $ArchiveDirectory -LicenseKeyringFingerprint $licenseKeyringFingerprint `
+        -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
+        -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId | Out-Null
+}
+
+function Test-ArchiveUploadRejected([string]$Name, [string]$Mode, [string]$ArchiveDirectory) {
+    Set-ArchiveApiMock -Mode $Mode -ArchiveDirectory $ArchiveDirectory
+    $rejected = $false
+    try { Invoke-MockedArchivePublish -ArchiveDirectory $ArchiveDirectory }
+    catch { $rejected = $true }
+    if (-not $rejected) { throw "Expected private archive uploader to reject '$Name'." }
+    Write-Output "REJECTED as expected: $Name"
+}
+
 try {
     $valid = Copy-PristineFixture 'valid'
     Add-Checksums $valid.Buyer
@@ -159,6 +284,19 @@ try {
     if (-not $tamperedRejected) { throw 'Expected private archive upload preflight to reject modified bundle bytes.' }
     Write-Output 'REJECTED as expected: modified archive bundle bytes'
     Write-Output 'ACCEPTED separate buyer and seller bundles with exact source-bound index'
+
+    Set-ArchiveApiMock -Mode 'valid' -ArchiveDirectory $output
+    Invoke-MockedArchivePublish -ArchiveDirectory $output
+    if ($global:ArchiveMockState.RepositoryReads -ne 2 -or $global:ArchiveMockState.Uploads -ne 3) {
+        throw 'Private archive uploader did not re-read destination state after uploading every expected asset.'
+    }
+    Write-Output 'ACCEPTED mocked private draft upload with post-upload repository and release read-back'
+    Test-ArchiveUploadRejected 'new draft targets a different branch' 'create-target-mismatch' $output
+    Test-ArchiveUploadRejected 'release target changes after upload' 'final-target-mismatch' $output
+    Test-ArchiveUploadRejected 'archive repository becomes public after upload' 'repo-public-after-upload' $output
+    Test-ArchiveUploadRejected 'archive default branch changes after upload' 'repo-branch-changed-after-upload' $output
+    Test-ArchiveUploadRejected 'remote archive digest differs after upload' 'remote-digest-mismatch' $output
+    Test-ArchiveUploadRejected 'asset upload transport fails' 'upload-transport-failure' $output
 
     Test-Rejected 'wrong source SHA' {} $wrongSha
     Test-Rejected 'wrong Product ID' {} $sourceSha $otherProductId
@@ -242,8 +380,24 @@ try {
     if (-not $rejectedOverlap) { throw 'Expected private archive preparation to reject output nested in a release input.' }
     Write-Output 'REJECTED as expected: output path overlaps buyer input'
     Write-Output 'Private archive preparation fixtures: PASS (1 valid, 19 fail-closed cases).'
-    Write-Output 'Private archive upload preflight fixtures: PASS (1 valid, 1 tamper rejection; no network).'
+    Write-Output 'Private archive upload contract fixtures: PASS (1 valid, 6 fail-closed cases; mocked HTTP only).'
 } finally {
+    [Environment]::SetEnvironmentVariable('HEAT3_PRIVATE_ARCHIVE_TOKEN', $originalArchiveToken, 'Process')
+    if ($priorGlobalInvokeWebRequest) {
+        Set-Item -Path 'Function:\global:Invoke-WebRequest' -Value $priorGlobalInvokeWebRequest.ScriptBlock
+    } else {
+        Remove-Item -Path 'Function:\Invoke-WebRequest' -ErrorAction SilentlyContinue
+    }
+    if ($hadGlobalArchiveResponseBuilder) {
+        $global:ArchiveMockResponseBuilder = $priorGlobalArchiveResponseBuilder
+    } else {
+        Remove-Item -Path 'Variable:\global:ArchiveMockResponseBuilder' -ErrorAction SilentlyContinue
+    }
+    if ($hadGlobalArchiveMockState) {
+        $global:ArchiveMockState = $priorGlobalArchiveMockState
+    } else {
+        Remove-Item -Path 'Variable:\global:ArchiveMockState' -ErrorAction SilentlyContinue
+    }
     $tempRoot = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $resolvedTestRoot = [IO.Path]::GetFullPath($testRoot)
     if ($resolvedTestRoot.StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and

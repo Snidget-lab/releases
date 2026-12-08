@@ -46,7 +46,10 @@ $state = [pscustomobject]@{
             name = 'production-sign'; can_admins_bypass = $false
             protection_rules = @([pscustomobject]@{
                 type = 'required_reviewers'; prevent_self_review = $true
-                reviewers = @([pscustomobject]@{ id = 26489159; type = 'User' })
+                reviewers = @(
+                    [pscustomobject]@{ id = 26489159; type = 'User' },
+                    [pscustomobject]@{ id = 24681012; type = 'User' }
+                )
             })
             deployment_branch_policy = [pscustomobject]@{ custom_branch_policies = $true; protected_branches = $false }
             branch_policies = @([pscustomobject]@{ name = 'main'; type = 'branch' })
@@ -55,7 +58,10 @@ $state = [pscustomobject]@{
             name = 'production-publish'; can_admins_bypass = $false
             protection_rules = @([pscustomobject]@{
                 type = 'required_reviewers'; prevent_self_review = $true
-                reviewers = @([pscustomobject]@{ id = 26489159; type = 'User' })
+                reviewers = @(
+                    [pscustomobject]@{ id = 26489159; type = 'User' },
+                    [pscustomobject]@{ id = 24681012; type = 'User' }
+                )
             })
             deployment_branch_policy = [pscustomobject]@{ custom_branch_policies = $true; protected_branches = $false }
             branch_policies = @([pscustomobject]@{ name = 'main'; type = 'branch' })
@@ -72,5 +78,7 @@ Test-Rejected 'product tags can be deleted' { param($x) $x.rulesets[1].rules = @
 Test-Rejected 'environment admin bypass' { param($x) $x.environments[0].can_admins_bypass = $true }
 Test-Rejected 'environment permits self-review' { param($x) $x.environments[0].protection_rules[0].prevent_self_review = $false }
 Test-Rejected 'environment reviewer missing' { param($x) $x.environments[0].protection_rules[0].reviewers = @() }
+Test-Rejected 'environment has only one reviewer' { param($x) $x.environments[0].protection_rules[0].reviewers = @([pscustomobject]@{ id = 26489159; type = 'User' }) }
+Test-Rejected 'environment reviewers are duplicated' { param($x) $x.environments[0].protection_rules[0].reviewers = @([pscustomobject]@{ id = 26489159; type = 'User' }, [pscustomobject]@{ id = 26489159; type = 'User' }) }
 Test-Rejected 'deployment branch is not main' { param($x) $x.environments[0].branch_policies[0].name = 'release/*' }
-Write-Output 'Production environment preflight fixture tests: PASS (1 valid, 8 fail-closed cases).'
+Write-Output 'Production environment preflight fixture tests: PASS (1 valid, 10 fail-closed cases).'

@@ -31,25 +31,48 @@ $expectedFiles = @(
     [pscustomobject]@{ profile = 'buyer'; path = 'buyer/heat-update-helper.exe' },
     [pscustomobject]@{ profile = 'seller'; path = 'seller/heat-license-manager.exe' }
 )
-$tree = @(Get-ChildItem -LiteralPath $candidatePath -Force -Recurse)
-if (@($tree | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -gt 0) {
+$rootItems = @(Get-ChildItem -LiteralPath $candidatePath -Force)
+if (@($rootItems | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -gt 0) {
     throw 'The source candidate contains a reparse point.'
 }
-$actualDirectories = @($tree | Where-Object PSIsContainer | ForEach-Object {
-    [IO.Path]::GetRelativePath($candidatePath, $_.FullName).Replace('\', '/')
-} | Sort-Object -CaseSensitive)
-$actualFiles = @($tree | Where-Object { -not $_.PSIsContainer } | ForEach-Object {
+$expectedRootEntries = @('buyer', 'candidate-index.json', 'seller') | Sort-Object -CaseSensitive
+$actualRootEntries = @($rootItems | ForEach-Object { $_.Name } | Sort-Object -CaseSensitive)
+if ($actualRootEntries.Count -ne $expectedRootEntries.Count -or
+    @(Compare-Object -ReferenceObject $expectedRootEntries -DifferenceObject $actualRootEntries -CaseSensitive).Count -gt 0) {
+    throw 'The downloaded candidate root does not match the exact allowlist.'
+}
+$candidateFiles = [Collections.Generic.List[IO.FileInfo]]::new()
+foreach ($directoryName in $expectedDirectories) {
+    $directoryPath = Join-Path $candidatePath $directoryName
+    $directoryItem = Get-Item -LiteralPath $directoryPath -Force
+    if (-not $directoryItem.PSIsContainer -or ($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Buyer and seller candidate roots must be regular directories.'
+    }
+    $children = @(Get-ChildItem -LiteralPath $directoryPath -Force)
+    if (@($children | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -gt 0) {
+        throw 'Candidate product directories may contain only regular files at one level.'
+    }
+    foreach ($child in $children) { $candidateFiles.Add($child) }
+}
+$actualFiles = @($candidateFiles | ForEach-Object {
     [IO.Path]::GetRelativePath($candidatePath, $_.FullName).Replace('\', '/')
 } | Sort-Object -CaseSensitive)
 $expectedFilePaths = @('buyer/heat-update-helper.exe', 'buyer/heat3_povorotnik.exe', 'candidate-index.json', 'seller/heat-license-manager.exe') | Sort-Object -CaseSensitive
-if ($actualDirectories.Count -ne $expectedDirectories.Count -or
-    @(Compare-Object -ReferenceObject ($expectedDirectories | Sort-Object -CaseSensitive) -DifferenceObject $actualDirectories -CaseSensitive).Count -gt 0 -or
-    $actualFiles.Count -ne $expectedFilePaths.Count -or
-    @(Compare-Object -ReferenceObject $expectedFilePaths -DifferenceObject $actualFiles -CaseSensitive).Count -gt 0) {
+if ($actualFiles.Count -ne ($expectedFilePaths.Count - 1) -or
+    @(Compare-Object -ReferenceObject ($expectedFilePaths | Where-Object { $_ -cne 'candidate-index.json' }) -DifferenceObject $actualFiles -CaseSensitive).Count -gt 0 -or
+    $candidateFiles.Count -ne ($expectedFilePaths.Count - 1)) {
     throw 'The downloaded candidate tree does not match the exact buyer/seller allowlist.'
 }
 
 $indexPath = Join-Path $candidatePath 'candidate-index.json'
+$indexFile = Get-Item -LiteralPath $indexPath -Force
+if ($indexFile.PSIsContainer -or $indexFile.Length -le 0 -or $indexFile.Length -gt 1048576) {
+    throw 'The candidate index must be a regular JSON file no larger than 1 MiB.'
+}
+$totalCandidateBytes = [long]$indexFile.Length + [long](($candidateFiles | Measure-Object -Property Length -Sum).Sum)
+if ($totalCandidateBytes -gt 1073741824) {
+    throw 'The uncompressed candidate exceeds the 1 GiB size limit.'
+}
 try {
     $index = Get-Content -LiteralPath $indexPath -Raw | ConvertFrom-Json -Depth 20
 } catch {
@@ -102,6 +125,41 @@ if (@(Compare-Object -ReferenceObject $binaryPaths -DifferenceObject $recordPath
     throw 'The private candidate index does not match the exact binary allowlist.'
 }
 
+function Assert-PeX64Binary([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $reader = [IO.BinaryReader]::new($stream)
+    try {
+        if ($stream.Length -lt 128) { throw 'The PE file is too small.' }
+        $reader.BaseStream.Position = 0
+        if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(2)) -cne 'MZ') { throw 'The DOS signature is invalid.' }
+        $reader.BaseStream.Position = 0x3c
+        $peOffset = [long]$reader.ReadUInt32()
+        if ($peOffset -lt 64 -or $peOffset -gt 1048576 -or $peOffset + 26 -gt $stream.Length) {
+            throw 'The PE header offset is out of range.'
+        }
+        $reader.BaseStream.Position = $peOffset
+        if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)) -cne "PE`0`0") { throw 'The PE signature is invalid.' }
+        $machine = $reader.ReadUInt16()
+        $sectionCount = $reader.ReadUInt16()
+        if ($machine -ne 0x8664 -or $sectionCount -lt 1 -or $sectionCount -gt 96) {
+            throw 'The PE machine or section count is invalid.'
+        }
+        $reader.BaseStream.Position = $peOffset + 20
+        $optionalHeaderSize = [long]$reader.ReadUInt16()
+        if ($optionalHeaderSize -lt 2 -or $optionalHeaderSize -gt 4096 -or
+            $peOffset + 24 + $optionalHeaderSize -gt $stream.Length) {
+            throw 'The PE optional header is out of range.'
+        }
+        $reader.BaseStream.Position = $peOffset + 24
+        if ($reader.ReadUInt16() -ne 0x20b) { throw 'The PE optional header is not PE32+.' }
+    } catch {
+        throw 'A candidate executable is not a valid x86_64 Windows PE32+ file.'
+    } finally {
+        $reader.Dispose()
+        $stream.Dispose()
+    }
+}
+
 foreach ($record in $records) {
     $expected = @($expectedFiles | Where-Object { $_.path -ceq [string]$record.path })[0]
     $recordProperties = @($record.PSObject.Properties.Name | Sort-Object -CaseSensitive)
@@ -114,11 +172,19 @@ foreach ($record in $records) {
     }
     $filePath = Join-Path $candidatePath ([string]$record.path).Replace('/', '\')
     $file = Get-Item -LiteralPath $filePath -Force
-    if ($file.PSIsContainer -or $file.Length -le 0 -or
+    if ($file.PSIsContainer -or $file.Length -le 0 -or $file.Length -gt 536870912 -or
         [long]$file.Length -ne [long]$record.size_bytes -or
         (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne [string]$record.sha256) {
-        throw "The downloaded candidate file does not match its indexed size and SHA-256: $($record.path)"
+        throw 'A candidate file does not match its indexed size or SHA-256, or exceeds the 512 MiB file limit.'
     }
+    Assert-PeX64Binary -Path $filePath
 }
 
-Write-Output "Private source candidate verified: $SourceSha, run $SourceRunId/$SourceRunAttempt, artifact $ArtifactId, Product ID $ExpectedProductId; files inspected without execution."
+$candidateIndexSha256 = (Get-FileHash -LiteralPath $indexPath -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Host 'Private source candidate inventory and PE architecture: PASS.'
+return [pscustomobject]@{
+    CandidateIndexSha256 = $candidateIndexSha256
+    ProductId = [string]$index.product_id
+    BuyerVersion = [string]$index.buyer_version
+    SellerVersion = [string]$index.seller_version
+}

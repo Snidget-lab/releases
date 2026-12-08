@@ -14,8 +14,12 @@ archive.
   tied to an exact reviewed source commit and successful required CI.
 - Windows release runner: Blacksmith Windows, as selected by the owner.
 - Approval: the signing and buyer-publication transitions use separate
-  protected environments. Both require a reviewer, prevent self-review,
-  forbid administrator bypass, and permit deployments only from `main`.
+  protected environments. Both require at least two distinct configured
+  reviewer identities, prevent self-review, forbid administrator bypass, and
+  permit deployments only from `main`. GitHub accepts one configured reviewer
+  per environment approval; it does not require two approvals. The workflow
+  still needs to record and check that the approving reviewer is independent
+  of the release operator.
 
 ## Intended job boundaries
 
@@ -64,7 +68,9 @@ the coordinator downloads by artifact ID, repository, and source run ID before
 any production environment approval. `assert-private-candidate-artifact.ps1`
 then checks the allowlisted buyer/seller binaries and index, Product ID, source
 SHA/ref/run/attempt, production feature sets, sizes, and SHA-256 values without
-executing any downloaded content. Its expected Product ID comes from the
+executing any downloaded content. The index is limited to 1 MiB, the total
+candidate to 1 GiB, each executable to 512 MiB, and every EXE must be an x64
+PE32+ image. Its expected Product ID comes from the
 public coordinator variable `HEAT3_OFFLINE_EXPECTED_PRODUCT_ID`; a missing or
 mismatched value fails closed. The protected signing workflow is still a later
 step and is not part of this preflight.
@@ -113,9 +119,12 @@ records both bundle digests and the exact source/product/version/run identity.
 `tools/release/publish-private-archive.ps1` now validates the complete handoff
 without extraction and can create/resume an unpublished prerelease draft in
 the fixed private archive, upload only the buyer bundle, seller bundle, and
-index, then verify the remote inventory and SHA-256 read-back. Its local-only
-fixture path passed; the credentialed transport has not been exercised and is
-not wired into the workflow. It checks the source identity claimed by the
+index, then verify the remote inventory and SHA-256 read-back. It checks the
+repository is still private and targets `main` after upload, and verifies that
+the draft still targets `main` and remains unpublished. Error and success logs
+do not print the private source run identity or archive tag. Local fixtures and
+mocked HTTP contract checks pass; the credentialed transport has not been
+exercised and is not wired into the workflow. It checks the source identity claimed by the
 index, so the future signing workflow must run the live source-eligibility
 gate before invoking it with an archive-scoped token. Downloading and
 verifying the buyer bundle in the separate publication job remains
@@ -149,8 +158,10 @@ product-tag rulesets and separate `production-sign` and
 `production-publish` environments. Both environments require review, block
 self-review and administrator bypass, and are limited to `main`. The configured
 reviewer is currently the repository owner, who cannot approve their own run.
-A second independent reviewer still has to be added before either production
-transition is usable.
+The coordinator validator now requires at least two distinct configured
+reviewer identities, so the current settings fail preflight until another
+reviewer is added. A separate workflow check must still bind the actual
+approval identity to an operator distinct from the signer.
 
 The following owner-approved production inputs also remain unresolved:
 - HEAT3 Product ID and matching reviewed public license keyring;

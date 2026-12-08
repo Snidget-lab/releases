@@ -225,7 +225,7 @@ function Assert-ArchiveInput([string]$Directory) {
 
 $archive = Assert-ArchiveInput -Directory $ArchiveDirectory
 if ($LocalValidationOnly) {
-    Write-Output "Private archive handoff validated ($($archive.Index.archive_release_tag)); no network request performed."
+    Write-Output 'Private archive handoff validated; no network request performed.'
     return
 }
 if ([string]::IsNullOrWhiteSpace($env:HEAT3_PRIVATE_ARCHIVE_TOKEN)) {
@@ -244,9 +244,10 @@ function Invoke-ArchiveApi([string]$Method, [string]$Path, [object]$Body, [int[]
     $request = @{ Method = $Method; Uri = "$($api.AbsoluteUri.TrimEnd('/'))/$Path"; Headers = $headers
         TimeoutSec = 60; MaximumRedirection = 0; SkipHttpErrorCheck = $true }
     if ($null -ne $Body) { $request.ContentType = 'application/json; charset=utf-8'; $request.Body = $Body | ConvertTo-Json -Depth 8 -Compress }
-    $response = Invoke-WebRequest @request
+    try { $response = Invoke-WebRequest @request }
+    catch { throw 'Private archive API transport failed; response details were withheld.' }
     $status = [int]$response.StatusCode
-    if ($status -notin $ExpectedStatus) { throw "Private archive API request failed with HTTP $status ($Method $Path); response details were withheld." }
+    if ($status -notin $ExpectedStatus) { throw "Private archive API request failed with HTTP $status; response details were withheld." }
     $data = $null
     if (-not [string]::IsNullOrWhiteSpace([string]$response.Content)) {
         try { $data = $response.Content | ConvertFrom-Json } catch { throw 'Private archive API returned invalid JSON.' }
@@ -254,11 +255,14 @@ function Invoke-ArchiveApi([string]$Method, [string]$Path, [object]$Body, [int[]
     return [pscustomobject]@{ Status = $status; Data = $data }
 }
 
-$repository = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository" -Body $null -ExpectedStatus @(200)).Data
-if ($repository.full_name -cne $Repository -or $repository.private -ne $true -or
-    $repository.archived -eq $true -or $repository.default_branch -cne 'main') {
-    throw 'Private archive must exist, remain private, and use main as its default branch.'
+function Assert-PrivateArchiveRepository([object]$State) {
+    if ($State.full_name -cne 'Snidget-lab/private-releases' -or $State.private -ne $true -or
+        $State.archived -eq $true -or $State.default_branch -cne 'main') {
+        throw 'Private archive destination is unavailable or does not meet its protected repository contract.'
+    }
 }
+$repositoryState = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository" -Body $null -ExpectedStatus @(200)).Data
+Assert-PrivateArchiveRepository -State $repositoryState
 $tag = [string]$archive.Index.archive_release_tag
 $tagPath = [uri]::EscapeDataString($tag)
 $lookup = Invoke-ArchiveApi -Method GET -Path "repos/$Repository/releases/tags/$tagPath" -Body $null -ExpectedStatus @(200, 404)
@@ -280,7 +284,8 @@ if ($lookup.Status -eq 200) {
         prerelease = $true
     }
     $release = (Invoke-ArchiveApi -Method POST -Path "repos/$Repository/releases" -Body $body -ExpectedStatus @(201)).Data
-    if ($release.tag_name -cne $tag -or $release.draft -ne $true -or $release.prerelease -ne $true) {
+    if ($release.tag_name -cne $tag -or $release.target_commitish -cne 'main' -or
+        $release.draft -ne $true -or $release.prerelease -ne $true) {
         throw 'GitHub did not create the expected private draft release.'
     }
 }
@@ -295,7 +300,7 @@ foreach ($remote in $remoteAssets) {
     $expected = $expectedByName[[string]$remote.name]
     if ([long]$remote.size -ne [long]$expected.Size -or $remote.digest -cne "sha256:$($expected.Sha256)" -or
         $remote.state -cne 'uploaded') {
-        throw "Existing private archive asset '$($remote.name)' differs from the verified local bundle."
+        throw 'An existing private archive asset differs from the verified local bundle.'
     }
 }
 
@@ -314,15 +319,20 @@ foreach ($asset in $archive.Assets) {
     if ($existing.Count -gt 0) { continue }
     $contentType = if ($asset.Name -ceq 'archive-index.json') { 'application/json' } else { 'application/zip' }
     $assetUri = [uri]($uploadUri.AbsoluteUri + '?name=' + [uri]::EscapeDataString($asset.Name))
-    $response = Invoke-WebRequest -Method POST -Uri $assetUri -Headers $headers -InFile $asset.Path `
-        -ContentType $contentType -TimeoutSec 180 -MaximumRedirection 0 -SkipHttpErrorCheck
+    try {
+        $response = Invoke-WebRequest -Method POST -Uri $assetUri -Headers $headers -InFile $asset.Path `
+            -ContentType $contentType -TimeoutSec 180 -MaximumRedirection 0 -SkipHttpErrorCheck
+    } catch { throw 'Private archive asset upload transport failed; response details were withheld.' }
     if ([int]$response.StatusCode -ne 201) { throw "Private archive asset upload failed with HTTP $([int]$response.StatusCode); response details were withheld." }
 }
 
 $verified = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository/releases/$($release.id)" -Body $null -ExpectedStatus @(200)).Data
-if ($verified.tag_name -cne $tag -or $verified.draft -ne $true -or $verified.prerelease -ne $true) {
+if ($verified.tag_name -cne $tag -or $verified.target_commitish -cne 'main' -or
+    $verified.draft -ne $true -or $verified.prerelease -ne $true) {
     throw 'Private archive draft changed identity or publication state during upload.'
 }
+$verifiedRepository = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository" -Body $null -ExpectedStatus @(200)).Data
+Assert-PrivateArchiveRepository -State $verifiedRepository
 $finalAssets = @($verified.assets)
 if ($finalAssets.Count -ne $archive.Assets.Count) { throw 'Private archive remote asset inventory is incomplete or polluted.' }
 foreach ($expected in $archive.Assets) {
@@ -330,7 +340,7 @@ foreach ($expected in $archive.Assets) {
     if ($matches.Count -ne 1 -or [long]$matches[0].size -ne [long]$expected.Size -or
         [string]::IsNullOrWhiteSpace([string]$matches[0].digest) -or
         $matches[0].digest -cne "sha256:$($expected.Sha256)" -or $matches[0].state -cne 'uploaded') {
-        throw "Private archive remote digest read-back failed for '$($expected.Name)'."
+        throw 'Private archive remote digest read-back failed.'
     }
 }
-Write-Output "Private archive draft verified for $tag; it remains unpublished."
+Write-Output 'Private archive draft verified and remains unpublished.'

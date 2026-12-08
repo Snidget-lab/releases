@@ -56,10 +56,13 @@ function Assert-ReleaseConfiguration([object]$State) {
             throw "Environment '$name' must forbid administrator bypass."
         }
         $reviewRules = @($environment.protection_rules | Where-Object { $_.type -ceq 'required_reviewers' })
+        $reviewerKeys = @($reviewRules[0].reviewers | Where-Object {
+            $null -ne $_ -and $_.type -cin @('User', 'Team') -and [long]$_.id -gt 0
+        } | ForEach-Object { "$($_.type):$($_.id)" } | Sort-Object -Unique)
         if ($reviewRules.Count -ne 1 -or
             $reviewRules[0].prevent_self_review -ne $true -or
-            @($reviewRules[0].reviewers | Where-Object { $null -ne $_ }).Count -lt 1) {
-            throw "Environment '$name' requires at least one reviewer and must prevent self-review."
+            $reviewerKeys.Count -lt 2) {
+            throw "Environment '$name' requires at least two distinct user or team reviewers and must prevent self-review."
         }
         if ($environment.deployment_branch_policy.custom_branch_policies -ne $true -or
             $environment.deployment_branch_policy.protected_branches -ne $false) {
