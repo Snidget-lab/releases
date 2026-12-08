@@ -1,0 +1,100 @@
+param(
+    [string]$Repository = 'Snidget-lab/heat-toolkit',
+    [Parameter(Mandatory = $true)][string]$SourceSha,
+    [string]$ApiRoot = 'https://api.github.com',
+    [object]$FixtureState
+)
+
+$ErrorActionPreference = 'Stop'
+$requiredChecks = @('rust-client','rust-msrv','offline-license-vault','license-admin','hostile-input-fuzz','release-secret-scan')
+$mustSkip = @('release-sign', 'publish-buyer-release')
+
+function Assert-SourceEligibility([object]$State, [string]$Sha) {
+    if ($State.repository.full_name -cne 'Snidget-lab/heat-toolkit' -or
+        $State.repository.private -ne $true -or
+        $State.repository.default_branch -cne 'main') {
+        throw 'Release source must be the private Snidget-lab/heat-toolkit repository with default branch main.'
+    }
+    if ($Sha -cnotmatch '^[0-9a-f]{40}$') {
+        throw 'Source SHA must be one full lowercase 40-character commit ID.'
+    }
+    if ($State.comparison.status -cnotin @('ahead', 'identical') -or
+        [int]$State.comparison.behind_by -ne 0) {
+        throw 'The source commit is not an ancestor of the current protected main branch.'
+    }
+
+    $matchingRuns = @($State.workflow_runs | Where-Object {
+        $_.head_sha -ceq $Sha -and $_.head_branch -ceq 'main' -and
+        $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
+    } | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
+    if ($matchingRuns.Count -eq 0) {
+        throw 'No exact-SHA push run of the canonical source workflow exists on main.'
+    }
+    $run = $matchingRuns[0]
+    if ($run.status -cne 'completed' -or $run.conclusion -cne 'success') {
+        throw 'The latest exact-SHA main push run of the canonical workflow did not succeed.'
+    }
+
+    $jobs = @($State.jobs)
+    foreach ($name in $requiredChecks) {
+        $matches = @($jobs | Where-Object { $_.name -ceq $name })
+        if ($matches.Count -ne 1 -or $matches[0].status -cne 'completed' -or $matches[0].conclusion -cne 'success') {
+            throw "Required exact-SHA source check '$name' is missing or unsuccessful."
+        }
+    }
+    foreach ($name in $mustSkip) {
+        $matches = @($jobs | Where-Object { $_.name -ceq $name })
+        if ($matches.Count -ne 1 -or $matches[0].status -cne 'completed' -or $matches[0].conclusion -cne 'skipped') {
+            throw "Source job '$name' must remain skipped in the source push run."
+        }
+    }
+
+    Write-Output "Source release eligibility: PASS ($Sha; run $($run.id); six required checks passed; signer and publisher skipped)."
+}
+
+if ($FixtureState) {
+    Assert-SourceEligibility -State $FixtureState -Sha $SourceSha
+    return
+}
+
+if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+    throw 'A repository-scoped read token is required to inspect private source and CI state.'
+}
+$headers = @{
+    Accept = 'application/vnd.github+json'
+    'X-GitHub-Api-Version' = '2022-11-28'
+    Authorization = "Bearer $env:GITHUB_TOKEN"
+}
+$root = $ApiRoot.TrimEnd('/')
+function Get-GitHubJson([string]$Path) {
+    try {
+        $response = Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $headers
+        return $response
+    } catch {
+        throw "GitHub API GET '$Path' failed: $($_.Exception.Message)"
+    }
+}
+
+$repositoryState = Get-GitHubJson "repos/$Repository"
+$defaultBranch = [string]$repositoryState.default_branch
+$encodedSha = [Uri]::EscapeDataString($SourceSha)
+$comparison = Get-GitHubJson "repos/$Repository/compare/$encodedSha...$([Uri]::EscapeDataString($defaultBranch))"
+$runsResponse = Get-GitHubJson "repos/$Repository/actions/runs?head_sha=$encodedSha&event=push&per_page=100"
+$workflowRuns = @($runsResponse.workflow_runs)
+$matchingRuns = @($workflowRuns | Where-Object {
+    $_.head_sha -ceq $SourceSha -and $_.head_branch -ceq $defaultBranch -and
+    $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
+} | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
+if ($matchingRuns.Count -eq 0) {
+    $state = [pscustomobject]@{ repository = $repositoryState; comparison = $comparison; workflow_runs = @(); jobs = @() }
+    Assert-SourceEligibility -State $state -Sha $SourceSha
+}
+$run = $matchingRuns[0]
+$jobsResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/jobs?per_page=100"
+$state = [pscustomobject]@{
+    repository = $repositoryState
+    comparison = $comparison
+    workflow_runs = $workflowRuns
+    jobs = @($jobsResponse.jobs)
+}
+Assert-SourceEligibility -State $state -Sha $SourceSha

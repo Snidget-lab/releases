@@ -38,6 +38,12 @@ archive.
    or mismatched identities stop the run before publication. No job creates a
    public development, fixture-only, or license-disabled build.
 
+Before the signing job can build, `assert-source-eligibility.ps1` requires a
+full source SHA that is already an ancestor of private `main`, an exact push
+run of `.github/workflows/rust.yml` on that SHA, all six required checks to be
+successful (including `release-secret-scan`), and the source workflow's own
+signer and publisher jobs to be skipped. Its fixtures cover these conditions;
+the current public workflow does not invoke this gate yet.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
