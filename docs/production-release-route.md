@@ -23,7 +23,7 @@ archive.
    protected branch, environment rules, exact source commit, required CI, and
    source visibility. It does not build, sign, or publish.
 2. A secret-free builder has been added in source draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154),
-   head `92b2e037ce7fa46308983171a1622e4e105f026c`, but the PR is not merged
+   head `6df13bfd75fa481dde45066bdc62ab183bb0502d`, but the PR is not merged
    and the job has not run on `main`. It is gated to a push on `main`, all
    six required source checks, and the non-secret
    `HEAT3_PRIVATE_CANDIDATE_BUILD_ENABLED=true` repository variable. It
@@ -69,11 +69,13 @@ The live source state is not release-eligible. Source `main` remains at
 `4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
 [38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)
 failed at `rust-client / Check source hygiene`. Draft source PR #154 at
-`92b2e037ce7fa46308983171a1622e4e105f026c` is not merged. At the last exact-head
-read-back, its push run [48158295713](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158295713)
-and PR run [48158306422](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158306422)
-were queued. The eligibility gate rejects the current main and the unmerged
-candidate.
+`6df13bfd75fa481dde45066bdc62ab183bb0502d` is not merged. Its latest exact-head
+push run [48158889415](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158889415)
+and PR run [48158902008](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158902008)
+were queued at last read-back. Earlier exact-head runs exposed two candidate-test
+harness issues; both are corrected in this head, and the runner-equivalent
+local test passes. The eligibility gate rejects the current main and the
+unmerged candidate.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
@@ -114,7 +116,7 @@ unimplemented.
 
 The source-ref and private-candidate-builder changes are proposed in source
 draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), head
-`92b2e037ce7fa46308983171a1622e4e105f026c`. The provenance writer accepts
+`6df13bfd75fa481dde45066bdc62ab183bb0502d`. The provenance writer accepts
 an exact source SHA/ref, and the buyer publisher accepts either
 `refs/heads/main` or the matching legacy version tag. Fixture checks cover both
 refs and reject an unprotected branch; the update-proxy environment test now
