@@ -13,6 +13,10 @@ on:
         description: Full lowercase commit SHA from the private protected main branch
         required: true
         type: string
+    secrets:
+      HEAT3_SOURCE_READ_APP_PRIVATE_KEY:
+        description: Private key for the source-read-only GitHub App
+        required: true
     outputs:
       coordinator_sha:
         description: Exact public coordinator commit used for the preflight

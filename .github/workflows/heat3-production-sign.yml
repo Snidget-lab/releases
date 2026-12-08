@@ -1,0 +1,151 @@
+name: HEAT3 pre-sign candidate revalidation
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full lowercase commit SHA from the private protected main branch
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: heat3-production-sign
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Validate exact private source candidate
+    uses: ./.github/workflows/heat3-release-preflight.yml
+    with:
+      source_sha: ${{ inputs.source_sha }}
+    secrets:
+      HEAT3_SOURCE_READ_APP_PRIVATE_KEY: ${{ secrets.HEAT3_SOURCE_READ_APP_PRIVATE_KEY }}
+    permissions:
+      actions: read
+      contents: read
+
+  post-approval-revalidation:
+    name: Revalidate exact candidate after approval
+    needs: preflight
+    runs-on: blacksmith-2vcpu-windows-2025
+    environment: production-sign
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - name: Require canonical coordinator main and matching coordinator SHA
+        shell: pwsh
+        env:
+          PREFLIGHT_COORDINATOR_SHA: ${{ needs.preflight.outputs.coordinator_sha }}
+        run: |
+          if ($env:GITHUB_REPOSITORY -cne 'Snidget-lab/releases' -or
+              $env:GITHUB_REF -cne 'refs/heads/main' -or
+              $env:GITHUB_SHA -cne $env:PREFLIGHT_COORDINATOR_SHA) {
+            throw 'The post-approval job must use the exact preflighted coordinator commit on main.'
+          }
+
+      - name: Check out the public coordinator without persisted credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Recheck production environment protections
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          & .\tools\release\assert-production-environments.ps1
+
+      - name: Create a fresh source-read-only App token
+        id: source-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HEAT3_SOURCE_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HEAT3_SOURCE_READ_APP_PRIVATE_KEY }}
+          owner: Snidget-lab
+          repositories: heat-toolkit
+          permission-actions: read
+          permission-contents: read
+
+      - name: Recheck that the exact source run and artifact remain eligible
+        id: source
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ steps.source-token.outputs.token }}
+          EXPECTED_SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          EXPECTED_SOURCE_RUN_ID: ${{ needs.preflight.outputs.source_run_id }}
+          EXPECTED_SOURCE_RUN_ATTEMPT: ${{ needs.preflight.outputs.source_run_attempt }}
+          EXPECTED_ARTIFACT_ID: ${{ needs.preflight.outputs.artifact_id }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.preflight.outputs.artifact_name }}
+          EXPECTED_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.artifact_digest }}
+        run: |
+          $eligible = & .\tools\release\assert-source-eligibility.ps1 -SourceSha $env:EXPECTED_SOURCE_SHA
+          $expected = @{
+            SourceSha = $env:EXPECTED_SOURCE_SHA
+            SourceRunId = $env:EXPECTED_SOURCE_RUN_ID
+            SourceRunAttempt = $env:EXPECTED_SOURCE_RUN_ATTEMPT
+            ArtifactId = $env:EXPECTED_ARTIFACT_ID
+            ArtifactName = $env:EXPECTED_ARTIFACT_NAME
+            ArtifactDigest = $env:EXPECTED_ARTIFACT_DIGEST
+          }
+          foreach ($name in $expected.Keys) {
+            if ([string]$eligible.$name -cne [string]$expected[$name]) {
+              throw "The eligible source $name changed after preflight. Start a new preflight."
+            }
+          }
+
+      - name: Download the same private source artifact and enforce its GitHub digest
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.artifact_id }}
+          github-token: ${{ steps.source-token.outputs.token }}
+          repository: Snidget-lab/heat-toolkit
+          run-id: ${{ needs.preflight.outputs.source_run_id }}
+          path: ${{ runner.temp }}/heat3-source-candidate
+          digest-mismatch: error
+
+      - name: Revalidate candidate inventory against preflight outputs
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          SOURCE_RUN_ID: ${{ needs.preflight.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.preflight.outputs.source_run_attempt }}
+          ARTIFACT_ID: ${{ needs.preflight.outputs.artifact_id }}
+          EXPECTED_PRODUCT_ID: ${{ vars.HEAT3_OFFLINE_EXPECTED_PRODUCT_ID }}
+          EXPECTED_INDEX_SHA256: ${{ needs.preflight.outputs.candidate_index_sha256 }}
+          EXPECTED_BUYER_VERSION: ${{ needs.preflight.outputs.buyer_version }}
+          EXPECTED_SELLER_VERSION: ${{ needs.preflight.outputs.seller_version }}
+        run: |
+          $candidate = & .\tools\release\assert-private-candidate-artifact.ps1 `
+            -CandidateDirectory (Join-Path $env:RUNNER_TEMP 'heat3-source-candidate') `
+            -SourceSha $env:SOURCE_SHA `
+            -SourceRunId $env:SOURCE_RUN_ID `
+            -SourceRunAttempt $env:SOURCE_RUN_ATTEMPT `
+            -ArtifactId $env:ARTIFACT_ID `
+            -ExpectedProductId $env:EXPECTED_PRODUCT_ID
+          if ($candidate.CandidateIndexSha256 -cne $env:EXPECTED_INDEX_SHA256 -or
+              $candidate.ProductId -cne $env:EXPECTED_PRODUCT_ID -or
+              $candidate.BuyerVersion -cne $env:EXPECTED_BUYER_VERSION -or
+              $candidate.SellerVersion -cne $env:EXPECTED_SELLER_VERSION) {
+            throw 'The post-approval candidate differs from the preflighted inventory or product identity.'
+          }
+          "candidate_index_sha256=$($candidate.CandidateIndexSha256)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "product_id=$($candidate.ProductId)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "buyer_version=$($candidate.BuyerVersion)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "seller_version=$($candidate.SellerVersion)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Record the validated operator and gate result
+        shell: pwsh
+        env:
+          OPERATOR: ${{ github.actor }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+        run: |
+          "operator=$env:OPERATOR" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "coordinator_run_id=$env:WORKFLOW_RUN_ID" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          'Exact source and artifact identities were revalidated from preflight outputs.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          'This workflow does not sign, archive, tag, or publish.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

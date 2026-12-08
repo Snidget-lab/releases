@@ -85,6 +85,17 @@ future caller must use those outputs as immutable inputs to a fresh signing
 job and repeat artifact download and validation after environment approval;
 the outputs do not grant signing or archive permissions.
 
+`.github/workflows/heat3-production-sign.yml` currently stops at an
+approval-gated input revalidation on a fresh Blacksmith Windows runner. After
+approval it rechecks the exact source run and attempt, downloads the same
+artifact ID with GitHub digest enforcement, and compares the candidate index,
+Product ID, and versions with preflight outputs. Its run summary records the
+operator and coordinator run ID, without copying private artifact identifiers
+into the summary. This gate intentionally has no signing,
+packaging, private-archive write, tag, or public-publish step. GitHub's
+environment protection prevents the workflow operator from approving their
+own job; the actual reviewer still needs to be captured in release evidence.
+
 The live source state is not release-eligible. Source `main` remains at
 `4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
 [38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)
@@ -159,12 +170,12 @@ a source tag.
 ## Current implementation status
 
 This route is selected, but the coordinator is **not ready to sign or publish**.
-The public coordinator change is in draft [PR #1](https://github.com/Snidget-lab/releases/pull/1),
-head `acf5ee361df769b31e0b0cfe3b5ebb828b1d902c`.
+The public coordinator changes remain in draft [PR #1](https://github.com/Snidget-lab/releases/pull/1).
 Its draft preflight now contains a read-only source artifact download and
-inventory verification gate; the change is not merged or exercised against a
-real candidate. It has no build, signing, archive-upload, public-write, release,
-or tag step. The source draft contains a gated secret-free candidate builder,
+inventory verification gate, and the post-approval workflow rechecks that exact
+handoff on a fresh runner; neither workflow has been run against a real
+candidate. It has no build, signing, archive-upload, public-write, release, or
+tag step. The source draft contains a gated secret-free candidate builder,
 but the builder is not merged, enabled, or proven by an exact-main run, so no
 eligible source artifact exists yet.
 
