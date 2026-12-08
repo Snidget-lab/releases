@@ -27,7 +27,7 @@ archive.
    protected branch, environment rules, exact source commit, required CI, and
    source visibility. It does not build, sign, or publish.
 2. A secret-free builder has been added in source draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154),
-   head `6df13bfd75fa481dde45066bdc62ab183bb0502d`, but the PR is not merged
+   head `7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0`, but the PR is not merged
    and the job has not run on `main`. It is gated to a push on `main`, all
    six required source checks, and the non-secret
    `HEAT3_PRIVATE_CANDIDATE_BUILD_ENABLED=true` repository variable. It
@@ -89,16 +89,19 @@ The live source state is not release-eligible. Source `main` remains at
 `4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
 [38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)
 failed at `rust-client / Check source hygiene`. Draft source PR #154 at
-`6df13bfd75fa481dde45066bdc62ab183bb0502d` is not merged. Its latest exact-head
-push run [48158889415](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158889415)
-and PR run [48158902008](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158902008)
-have `rust-client`, `rust-msrv`, `license-admin`, `offline-license-vault`, and
-`release-secret-scan` successful; `hostile-input-fuzz` is still queued and the
-source signer/publisher remain skipped. These are feature-branch runs, not a
-protected-main run, and neither has the candidate artifact. Earlier exact-head
-runs exposed two candidate-test harness issues; both are corrected in this
-head, and the runner-equivalent local test passes. The eligibility gate rejects
-the current main and the unmerged candidate.
+`7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0` is not merged. Its latest exact-head
+push run [48179164385](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48179164385)
+has `rust-client`, `rust-msrv`, `license-admin`, `offline-license-vault`, and
+`release-secret-scan` successful; `hostile-input-fuzz` is still queued. Its PR
+run [48179176304](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48179176304)
+has `rust-msrv`, `license-admin`, `offline-license-vault`, and
+`release-secret-scan` successful; `rust-client` is in progress and
+`hostile-input-fuzz` is queued. The source signer/publisher remain skipped.
+These are feature-branch runs, not a protected-main run, and neither has the
+candidate artifact. Earlier exact-head runs exposed two candidate-test harness
+issues; both are corrected in this head, and the runner-equivalent local test
+passes. The eligibility gate rejects the current main and the unmerged
+candidate.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
@@ -142,7 +145,7 @@ unimplemented.
 
 The source-ref and private-candidate-builder changes are proposed in source
 draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), head
-`6df13bfd75fa481dde45066bdc62ab183bb0502d`. The provenance writer accepts
+`7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0`. The provenance writer accepts
 an exact source SHA/ref, and the buyer publisher accepts either
 `refs/heads/main` or the matching legacy version tag. Fixture checks cover both
 refs and reject an unprotected branch; the update-proxy environment test now
@@ -156,6 +159,8 @@ a source tag.
 ## Current implementation status
 
 This route is selected, but the coordinator is **not ready to sign or publish**.
+The public coordinator change is in draft [PR #1](https://github.com/Snidget-lab/releases/pull/1),
+head `acf5ee361df769b31e0b0cfe3b5ebb828b1d902c`.
 Its draft preflight now contains a read-only source artifact download and
 inventory verification gate; the change is not merged or exercised against a
 real candidate. It has no build, signing, archive-upload, public-write, release,
