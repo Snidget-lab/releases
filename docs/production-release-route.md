@@ -22,11 +22,17 @@ archive.
 1. The public coordinator's read-only preflight verifies the canonical repository,
    protected branch, environment rules, exact source commit, required CI, and
    source visibility. It does not build, sign, or publish.
-2. A secret-free builder in private `Snidget-lab/heat-toolkit` produces the
-   Windows x64 buyer and seller candidate binaries only after the required
-   source checks. It stores them as a private source-repository Actions
-   artifact bound to the exact run ID and source SHA. This builder job and
-   artifact contract are not implemented yet.
+2. A secret-free builder has been added in source draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154),
+   head `92b2e037ce7fa46308983171a1622e4e105f026c`, but the PR is not merged
+   and the job has not run on `main`. It is gated to a push on `main`, all
+   six required source checks, and the non-secret
+   `HEAT3_PRIVATE_CANDIDATE_BUILD_ENABLED=true` repository variable. It
+   builds unsigned production-profile buyer, update-helper and seller EXEs
+   using public repository variables, scans for the development-license
+   sentinel, writes a SHA-256/size inventory, and uploads a seven-day private
+   source-repository Actions artifact. It receives no signing key/password,
+   private archive token, or public release token. It does not create MSI/ZIP
+   bundles or signed provenance. No production candidate artifact exists yet.
 3. After source eligibility passes and the protected `production-sign`
    approval is granted, a fresh Blacksmith Windows signer checks out only the
    public coordinator. It downloads the exact private source artifact with a
@@ -59,10 +65,15 @@ the final route should expose read-only eligibility evidence first and request
 production-sign approval only for the exact eligible candidate. The existing
 preflight does not download source files or produce build artifacts.
 
-The live source state is not release-eligible: candidate `574f9d7` has six
-successful checks but is not yet on `main`; current `main` at `4fd1937` has no
-successful latest push run (`rust-client / Check source hygiene` failed). The
-gate rejects both states.
+The live source state is not release-eligible. Source `main` remains at
+`4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
+[38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)
+failed at `rust-client / Check source hygiene`. Draft source PR #154 at
+`92b2e037ce7fa46308983171a1622e4e105f026c` is not merged. At the last exact-head
+read-back, its push run [48158295713](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158295713)
+and PR run [48158306422](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158306422)
+were queued. The eligibility gate rejects the current main and the unmerged
+candidate.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
@@ -101,8 +112,9 @@ gate before invoking it with an archive-scoped token. Downloading and
 verifying the buyer bundle in the separate publication job remains
 unimplemented.
 
-The source-ref integration is proposed in source draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154),
-head `eb01c8cb6fcda79d167863b82b95163704b5167d`. The provenance writer accepts
+The source-ref and private-candidate-builder changes are proposed in source
+draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), head
+`92b2e037ce7fa46308983171a1622e4e105f026c`. The provenance writer accepts
 an exact source SHA/ref, and the buyer publisher accepts either
 `refs/heads/main` or the matching legacy version tag. Fixture checks cover both
 refs and reject an unprotected branch; the update-proxy environment test now
@@ -116,8 +128,11 @@ a source tag.
 ## Current implementation status
 
 This route is selected, but the coordinator is **not ready to sign or publish**.
-The current workflow runs read-only settings and source-eligibility checks.
-It has no build, signing, archive-upload, public-write, release, or tag step.
+Its workflow runs read-only settings and source-eligibility checks; it has no
+build, signing, archive-upload, public-write, release, or tag step. The source
+draft contains a gated secret-free candidate builder, but the builder is not
+merged, enabled, or proven by an exact-main run. The coordinator still cannot
+download or verify that private artifact.
 
 Live settings read-back confirms that the public repository has the main and
 product-tag rulesets and separate `production-sign` and
