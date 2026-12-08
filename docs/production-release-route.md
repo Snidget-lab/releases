@@ -55,6 +55,40 @@ The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
 
+## Private staging bundle contract
+
+`tools/release/prepare-private-archive.ps1` defines the local packaging
+boundary for the later Windows signing job. It accepts only flat `dist/buyer`
+and `dist/seller` directories and writes two independent ZIP bundles plus an
+`archive-index.json`; it performs no network calls. Bundle names include the
+HEAT Product ID, semantic version, first 12 source-SHA characters, and Actions
+run ID so retry candidates cannot silently overwrite one another. Buyer and
+License Manager versions are validated independently; the current manifests
+use buyer `2.0.0` and seller `0.1.0`.
+
+The buyer allowlist is one versioned MSI, one dated ZIP, the signed
+`update-manifest-v1.json`, `release-provenance.json`, and optional
+`SHA256SUMS`. The seller allowlist is its versioned MSI, dated ZIP,
+`release-provenance.json`, and optional `SHA256SUMS`; seller staging rejects
+the buyer update manifest. Both profiles must have schema-6 provenance for the
+same full SHA on `refs/heads/main`, canonical version, Windows x64 target,
+clean non-fixture source, the owner-approved license/update/artifact key
+fingerprints, and matching per-file digest and size records.
+Directory traversal, nested entries, reparse points, unexpected files,
+cross-profile content, and checksum mismatches fail closed. The archive index
+records both bundle digests and the exact source/product/version/run identity.
+
+The bundle helper is currently a tested local contract only. Uploading a
+private draft release, downloading and verifying the buyer bundle in the
+separate publication job, and creating the corresponding remote digest
+read-back are not implemented yet. There is also a source-ref integration
+gap: the current private provenance writer records the workflow's
+`GITHUB_REF`, while the existing buyer publisher requires a private
+`refs/tags/vX.Y.Z` ref. The selected coordinator flow uses a protected-main
+commit without creating a source tag. The source writer and publisher must
+accept an explicit, independently checked source commit/ref before this
+bundle helper can be wired into production jobs.
+
 ## Current implementation status
 
 This route is selected, but the coordinator is **not ready to sign or publish**.
