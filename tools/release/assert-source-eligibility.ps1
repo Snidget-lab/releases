@@ -6,6 +6,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'Source SHA must be one full lowercase 40-character commit ID.'
+}
 $requiredChecks = @('rust-client','rust-msrv','offline-license-vault','license-admin','hostile-input-fuzz','release-secret-scan')
 $mustSkip = @('release-sign', 'publish-buyer-release')
 
