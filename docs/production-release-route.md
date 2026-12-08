@@ -78,16 +78,27 @@ Directory traversal, nested entries, reparse points, unexpected files,
 cross-profile content, and checksum mismatches fail closed. The archive index
 records both bundle digests and the exact source/product/version/run identity.
 
-The bundle helper is currently a tested local contract only. Uploading a
-private draft release, downloading and verifying the buyer bundle in the
-separate publication job, and creating the corresponding remote digest
-read-back are not implemented yet. There is also a source-ref integration
-gap: the current private provenance writer records the workflow's
-`GITHUB_REF`, while the existing buyer publisher requires a private
-`refs/tags/vX.Y.Z` ref. The selected coordinator flow uses a protected-main
-commit without creating a source tag. The source writer and publisher must
-accept an explicit, independently checked source commit/ref before this
-bundle helper can be wired into production jobs.
+`tools/release/publish-private-archive.ps1` now validates the complete handoff
+without extraction and can create/resume an unpublished prerelease draft in
+the fixed private archive, upload only the buyer bundle, seller bundle, and
+index, then verify the remote inventory and SHA-256 read-back. Its local-only
+fixture path passed; the credentialed transport has not been exercised and is
+not wired into the workflow. It checks the source identity claimed by the
+index, so the future signing workflow must run the live source-eligibility
+gate before invoking it with an archive-scoped token. Downloading and
+verifying the buyer bundle in the separate publication job remains
+unimplemented.
+
+The source-ref integration is proposed in source draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154),
+head `319ce159615a216ce28c1c9af80dce13fb511aeb`. The provenance writer accepts
+an exact source SHA/ref, and the buyer publisher accepts either
+`refs/heads/main` or the matching legacy version tag. Fixture checks cover both
+refs and reject an unprotected branch; the update-proxy environment test now
+runs in an isolated test process. This change is not in source `main` yet;
+the live eligibility gate must continue to reject the release until the source
+PR merges and the exact post-merge `main` CI succeeds. The coordinator must
+pass `-SourceCommit <source_sha>`, `-SourceRef refs/heads/main`, and the buyer
+version label `-SourceTag vX.Y.Z` explicitly when it calls the source scripts.
 
 ## Current implementation status
 

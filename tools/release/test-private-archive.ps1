@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $prepare = Join-Path $PSScriptRoot 'prepare-private-archive.ps1'
+$publish = Join-Path $PSScriptRoot 'publish-private-archive.ps1'
 $testRoot = Join-Path $env:TEMP ('heat3-private-archive-tests-' + [guid]::NewGuid().ToString('N'))
 $sourceSha = '0123456789abcdef0123456789abcdef01234567'
 $wrongSha = '1123456789abcdef0123456789abcdef01234567'
@@ -140,6 +141,23 @@ try {
             throw 'The seller archive bundle contains the buyer update manifest.'
         }
     } finally { $sellerBundle.Dispose() }
+    & $publish -ArchiveDirectory $output -LicenseKeyringFingerprint $licenseKeyringFingerprint `
+        -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
+        -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -LocalValidationOnly | Out-Null
+    Write-Output 'ACCEPTED archive upload preflight without network access'
+
+    $tamperedOutput = Join-Path $valid.Root 'tampered-output'
+    Copy-Item -LiteralPath $output -Destination $tamperedOutput -Recurse
+    $tamperedBuyer = Join-Path $tamperedOutput $index.bundles[0].name
+    [IO.File]::AppendAllText($tamperedBuyer, 'modified')
+    $tamperedRejected = $false
+    try {
+        & $publish -ArchiveDirectory $tamperedOutput -LicenseKeyringFingerprint $licenseKeyringFingerprint `
+            -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
+            -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -LocalValidationOnly | Out-Null
+    } catch { $tamperedRejected = $true }
+    if (-not $tamperedRejected) { throw 'Expected private archive upload preflight to reject modified bundle bytes.' }
+    Write-Output 'REJECTED as expected: modified archive bundle bytes'
     Write-Output 'ACCEPTED separate buyer and seller bundles with exact source-bound index'
 
     Test-Rejected 'wrong source SHA' {} $wrongSha
@@ -223,7 +241,8 @@ try {
     catch { $rejectedOverlap = $true }
     if (-not $rejectedOverlap) { throw 'Expected private archive preparation to reject output nested in a release input.' }
     Write-Output 'REJECTED as expected: output path overlaps buyer input'
-    Write-Output 'Private archive fixture tests: PASS (1 valid, 19 fail-closed cases).'
+    Write-Output 'Private archive preparation fixtures: PASS (1 valid, 19 fail-closed cases).'
+    Write-Output 'Private archive upload preflight fixtures: PASS (1 valid, 1 tamper rejection; no network).'
 } finally {
     $tempRoot = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $resolvedTestRoot = [IO.Path]::GetFullPath($testRoot)
