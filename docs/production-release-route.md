@@ -105,9 +105,8 @@ push run [48179164385](https://github.com/Snidget-lab/heat-toolkit/actions/runs/
 has `rust-client`, `rust-msrv`, `license-admin`, `offline-license-vault`, and
 `release-secret-scan` successful; `hostile-input-fuzz` is still queued. Its PR
 run [48179176304](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48179176304)
-has `rust-msrv`, `license-admin`, `offline-license-vault`, and
-`release-secret-scan` successful; `rust-client` is in progress and
-`hostile-input-fuzz` is queued. The source signer/publisher remain skipped.
+now has the same five required checks successful, with `hostile-input-fuzz`
+still queued. The source signer and publisher remain skipped in both runs.
 These are feature-branch runs, not a protected-main run, and neither has the
 candidate artifact. Earlier exact-head runs exposed two candidate-test harness
 issues; both are corrected in this head, and the runner-equivalent local test
