@@ -24,6 +24,24 @@ function Assert-RuleSet([object[]]$RuleSets, [string]$Name, [string]$Target, [st
     return $ruleSet
 }
 
+function Assert-MainOnlyEnvironment([object]$Environment, [string]$Name) {
+    if ($Environment.can_admins_bypass -ne $false) {
+        throw "Environment '$Name' must forbid administrator bypass."
+    }
+    if (@($Environment.protection_rules | Where-Object { $_.type -cin @('required_reviewers', 'wait_timer') }).Count -ne 0) {
+        throw "Environment '$Name' is read-only and must not wait for a manual approval or timer."
+    }
+    if ($Environment.deployment_branch_policy.custom_branch_policies -ne $true -or
+        $Environment.deployment_branch_policy.protected_branches -ne $false) {
+        throw "Environment '$Name' must use an explicit custom branch allowlist."
+    }
+    $branchPolicies = @($Environment.branch_policies)
+    if ($branchPolicies.Count -ne 1 -or $branchPolicies[0].name -cne 'main' -or
+        $branchPolicies[0].type -cne 'branch') {
+        throw "Environment '$Name' must allow deployments only from branch main."
+    }
+}
+
 function Assert-ReleaseConfiguration([object]$State) {
     if ($State.repository.full_name -cne 'Snidget-lab/releases' -or
         $State.repository.private -ne $false -or
@@ -47,6 +65,10 @@ function Assert-ReleaseConfiguration([object]$State) {
     if ($tagRuleTypes -cnotcontains 'deletion' -or $tagRuleTypes -cnotcontains 'update') {
         throw 'Product version tags must reject both deletion and update.'
     }
+
+    $sourceReadMatches = @($State.environments | Where-Object { $_.name -ceq 'source-read' })
+    if ($sourceReadMatches.Count -ne 1) { throw "Read-only environment 'source-read' is missing or duplicated." }
+    Assert-MainOnlyEnvironment -Environment $sourceReadMatches[0] -Name 'source-read'
 
     foreach ($name in @('production-sign', 'production-publish')) {
         $environmentMatches = @($State.environments | Where-Object { $_.name -ceq $name })
@@ -109,7 +131,7 @@ function Get-GitHubJson([string]$Path, [switch]$Anonymous) {
 $repositoryState = Get-GitHubJson "repos/$Repository"
 $ruleSetSummaries = @(Get-GitHubJson "repos/$Repository/rulesets?per_page=100" -Anonymous)
 $ruleSets = @($ruleSetSummaries | ForEach-Object { Get-GitHubJson "repos/$Repository/rulesets/$($_.id)" -Anonymous })
-$environments = foreach ($name in @('production-sign', 'production-publish')) {
+$environments = foreach ($name in @('source-read', 'production-sign', 'production-publish')) {
     $encoded = [Uri]::EscapeDataString($name)
     $environment = Get-GitHubJson "repos/$Repository/environments/$encoded"
     $branchResponse = Get-GitHubJson "repos/$Repository/environments/$encoded/deployment-branch-policies?per_page=100"

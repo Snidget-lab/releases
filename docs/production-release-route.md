@@ -25,7 +25,10 @@ archive.
 
 1. The public coordinator's read-only preflight verifies the canonical repository,
    protected branch, environment rules, exact source commit, required CI, and
-   source visibility. It does not build, sign, or publish.
+   source visibility. It does not build, sign, or publish. Its source-read App
+   private key is environment-scoped: preflight uses `source-read`, while the
+   post-approval recheck uses `production-sign`; it is never a repository or
+   caller-passed reusable-workflow secret.
 2. A secret-free builder has been added in source draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154),
    head `7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0`, but the PR is not merged
    and the job has not run on `main`. It is gated to a push on `main`, all
@@ -67,7 +70,12 @@ to remain skipped. It requires exactly one non-expired SHA-named candidate
 artifact attached to that same run and verifies the artifact's GitHub digest.
 The source-read-only App token is limited to `actions:read` and `contents:read`;
 the coordinator downloads by artifact ID, repository, and source run ID before
-any production environment approval. `assert-private-candidate-artifact.ps1`
+any production environment approval. The `source-read` environment is limited
+to branch `main`, has administrator bypass disabled, and requires no approval.
+The private key must be stored as an environment secret in both `source-read`
+and `production-sign` so preflight and post-approval revalidation can mint
+separate short-lived read-only App tokens. It must not be stored as a repository
+secret or passed through `workflow_call`. `assert-private-candidate-artifact.ps1`
 then checks the allowlisted buyer/seller binaries and index, Product ID, source
 SHA/ref/run/attempt, production feature sets, sizes, and SHA-256 values without
 executing any downloaded content. The index is limited to 1 MiB, the total
@@ -179,14 +187,18 @@ but the builder is not merged, enabled, or proven by an exact-main run, so no
 eligible source artifact exists yet.
 
 Live settings read-back confirms that the public repository has the main and
-product-tag rulesets and separate `production-sign` and
-`production-publish` environments. Both environments require review, block
-self-review and administrator bypass, and are limited to `main`. The configured
-reviewer is currently the repository owner, who cannot approve their own run.
-The coordinator validator now requires at least two distinct configured
-reviewer identities, so the current settings fail preflight until another
-reviewer is added. A separate workflow check must still bind the actual
-approval identity to an operator distinct from the signer.
+product-tag rulesets, a `source-read` environment limited to `main` with
+administrator bypass disabled, and separate `production-sign` and
+`production-publish` environments. The source App private key has not been
+configured as an environment secret; no repository-level copy exists. The
+private key must be added to `source-read` and `production-sign` before either
+preflight or post-approval revalidation can run. Both production environments
+require review, block self-review and administrator bypass, and are limited to
+`main`. Each currently has only the repository owner as reviewer, who cannot
+approve their own run; the coordinator validator requires at least two distinct
+reviewer identities; the current settings therefore fail preflight until a
+second independent reviewer is added. A separate workflow check must still bind
+the actual approval identity to an operator distinct from the signer.
 
 The following owner-approved production inputs also remain unresolved:
 - HEAT3 Product ID and matching reviewed public license keyring;
