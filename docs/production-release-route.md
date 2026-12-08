@@ -43,7 +43,11 @@ full source SHA that is already an ancestor of private `main`, an exact push
 run of `.github/workflows/rust.yml` on that SHA, all six required checks to be
 successful (including `release-secret-scan`), and the source workflow's own
 signer and publisher jobs to be skipped. Its fixtures cover these conditions;
-the current public workflow does not invoke this gate yet.
+the current public workflow does not invoke this gate yet. The live source
+state is not release-eligible: candidate `574f9d7` has six successful checks
+but is not yet on `main`; current `main` at `4fd1937` has no successful latest
+push run (`rust-client / Check source hygiene` failed). The gate rejects both
+states.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
