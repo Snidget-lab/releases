@@ -10,6 +10,7 @@ if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') {
     throw 'Source SHA must be one full lowercase 40-character commit ID.'
 }
 $requiredChecks = @('rust-client','rust-msrv','offline-license-vault','license-admin','hostile-input-fuzz','release-secret-scan')
+$requiredJobs = $requiredChecks + @('release-candidate-build')
 $mustSkip = @('release-sign', 'publish-buyer-release')
 
 function Assert-SourceEligibility([object]$State, [string]$Sha) {
@@ -39,10 +40,10 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
     }
 
     $jobs = @($State.jobs)
-    foreach ($name in $requiredChecks) {
+    foreach ($name in $requiredJobs) {
         $matches = @($jobs | Where-Object { $_.name -ceq $name })
         if ($matches.Count -ne 1 -or $matches[0].status -cne 'completed' -or $matches[0].conclusion -cne 'success') {
-            throw "Required exact-SHA source check '$name' is missing or unsuccessful."
+            throw "Required exact-SHA source job '$name' is missing or unsuccessful."
         }
     }
     foreach ($name in $mustSkip) {
@@ -52,7 +53,28 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
         }
     }
 
-    Write-Output "Source release eligibility: PASS ($Sha; run $($run.id); six required checks passed; signer and publisher skipped)."
+    $expectedArtifactName = "heat3-private-source-candidate-$Sha"
+    $matchingArtifacts = @($State.artifacts | Where-Object { $_.name -ceq $expectedArtifactName })
+    if ($matchingArtifacts.Count -ne 1) {
+        throw 'The exact source run must contain exactly one SHA-scoped private candidate artifact.'
+    }
+    $artifact = $matchingArtifacts[0]
+    if ($artifact.expired -ne $false -or [long]$artifact.id -le 0 -or
+        [long]$artifact.size_in_bytes -le 0 -or
+        [string]$artifact.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        [long]$artifact.workflow_run.id -ne [long]$run.id -or
+        [string]$artifact.workflow_run.head_sha -cne $Sha -or
+        [string]$artifact.workflow_run.head_branch -cne 'main') {
+        throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run and SHA.'
+    }
+
+    Write-Host "Source release eligibility: PASS ($Sha; run $($run.id)/$($run.run_attempt); artifact $($artifact.id); six required checks and candidate builder passed; signer and publisher skipped)."
+    return [pscustomobject]@{
+        SourceRunId = [string]$run.id
+        SourceRunAttempt = [string]$run.run_attempt
+        ArtifactId = [string]$artifact.id
+        ArtifactName = [string]$artifact.name
+    }
 }
 
 if ($FixtureState) {
@@ -94,10 +116,23 @@ if ($matchingRuns.Count -eq 0) {
 }
 $run = $matchingRuns[0]
 $jobsResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/jobs?per_page=100"
+$artifactResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100"
+$artifacts = [Collections.Generic.List[object]]::new()
+foreach ($artifact in @($artifactResponse.artifacts)) { $artifacts.Add($artifact) }
+$expectedArtifactCount = [int]$artifactResponse.total_count
+$page = 2
+while ($artifacts.Count -lt $expectedArtifactCount -and $page -le 100) {
+    $nextPage = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100&page=$page"
+    foreach ($artifact in @($nextPage.artifacts)) { $artifacts.Add($artifact) }
+    if (@($nextPage.artifacts).Count -eq 0) { throw 'GitHub returned an incomplete source artifact listing.' }
+    $page++
+}
+if ($artifacts.Count -lt $expectedArtifactCount) { throw 'Source run has too many artifacts to inspect safely.' }
 $state = [pscustomobject]@{
     repository = $repositoryState
     comparison = $comparison
     workflow_runs = $workflowRuns
     jobs = @($jobsResponse.jobs)
+    artifacts = @($artifacts.ToArray())
 }
 Assert-SourceEligibility -State $state -Sha $SourceSha

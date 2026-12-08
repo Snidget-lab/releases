@@ -53,17 +53,21 @@ mismatched identities stop the run before publication. No job creates a public
 development, fixture-only, or license-disabled build. Seller files never enter
 public Actions artifacts or public releases.
 
-`assert-source-eligibility.ps1` currently requires a full source SHA
-already contained in private `main`, an exact push run of
-`.github/workflows/rust.yml` on that SHA, all six required checks to succeed
-(including `release-secret-scan`), and the legacy source signer and publisher
-jobs to be skipped. Its fixtures cover these conditions. It does not yet
-require or verify the private candidate artifact, its source run ID, or its
-digest. Add those checks before connecting a signer. The current coordinator
-invokes source eligibility after the `production-sign` environment approval;
-the final route should expose read-only eligibility evidence first and request
-production-sign approval only for the exact eligible candidate. The existing
-preflight does not download source files or produce build artifacts.
+The public coordinator preflight now requires a full source SHA already
+contained in private `main`, an exact successful push run of
+`.github/workflows/rust.yml`, all six required checks and
+`release-candidate-build` to succeed, and the source signer and publisher jobs
+to remain skipped. It requires exactly one non-expired SHA-named candidate
+artifact attached to that same run and verifies the artifact's GitHub digest.
+The source-read-only App token is limited to `actions:read` and `contents:read`;
+the coordinator downloads by artifact ID, repository, and source run ID before
+any production environment approval. `assert-private-candidate-artifact.ps1`
+then checks the allowlisted buyer/seller binaries and index, Product ID, source
+SHA/ref/run/attempt, production feature sets, sizes, and SHA-256 values without
+executing any downloaded content. Its expected Product ID comes from the
+public coordinator variable `HEAT3_OFFLINE_EXPECTED_PRODUCT_ID`; a missing or
+mismatched value fails closed. The protected signing workflow is still a later
+step and is not part of this preflight.
 
 The live source state is not release-eligible. Source `main` remains at
 `4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
@@ -72,10 +76,13 @@ failed at `rust-client / Check source hygiene`. Draft source PR #154 at
 `6df13bfd75fa481dde45066bdc62ab183bb0502d` is not merged. Its latest exact-head
 push run [48158889415](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158889415)
 and PR run [48158902008](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48158902008)
-were queued at last read-back. Earlier exact-head runs exposed two candidate-test
-harness issues; both are corrected in this head, and the runner-equivalent
-local test passes. The eligibility gate rejects the current main and the
-unmerged candidate.
+have `rust-client`, `rust-msrv`, `license-admin`, `offline-license-vault`, and
+`release-secret-scan` successful; `hostile-input-fuzz` is still queued and the
+source signer/publisher remain skipped. These are feature-branch runs, not a
+protected-main run, and neither has the candidate artifact. Earlier exact-head
+runs exposed two candidate-test harness issues; both are corrected in this
+head, and the runner-equivalent local test passes. The eligibility gate rejects
+the current main and the unmerged candidate.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
@@ -130,11 +137,12 @@ a source tag.
 ## Current implementation status
 
 This route is selected, but the coordinator is **not ready to sign or publish**.
-Its workflow runs read-only settings and source-eligibility checks; it has no
-build, signing, archive-upload, public-write, release, or tag step. The source
-draft contains a gated secret-free candidate builder, but the builder is not
-merged, enabled, or proven by an exact-main run. The coordinator still cannot
-download or verify that private artifact.
+Its draft preflight now contains a read-only source artifact download and
+inventory verification gate; the change is not merged or exercised against a
+real candidate. It has no build, signing, archive-upload, public-write, release,
+or tag step. The source draft contains a gated secret-free candidate builder,
+but the builder is not merged, enabled, or proven by an exact-main run, so no
+eligible source artifact exists yet.
 
 Live settings read-back confirms that the public repository has the main and
 product-tag rulesets and separate `production-sign` and

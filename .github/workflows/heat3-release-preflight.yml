@@ -20,7 +20,7 @@ jobs:
     permissions:
       actions: read
       contents: read
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - name: Require the canonical public coordinator on main
         shell: pwsh
@@ -44,28 +44,6 @@ jobs:
         run: |
           & .\tools\release\assert-production-environments.ps1
 
-  source-eligibility:
-    needs: [read-only-preflight]
-    runs-on: blacksmith-2vcpu-windows-2025
-    environment:
-      name: production-sign
-    permissions:
-      actions: read
-      contents: read
-    timeout-minutes: 10
-    steps:
-      - name: Require the canonical public coordinator on main
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_REPOSITORY -cne 'Snidget-lab/releases' -or $env:GITHUB_REF -cne 'refs/heads/main') {
-            throw 'Source eligibility may run only from Snidget-lab/releases main.'
-          }
-
-      - name: Check out the public coordinator
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-
       - name: Create a source-read-only App token
         id: source-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
@@ -77,10 +55,44 @@ jobs:
           permission-actions: read
           permission-contents: read
 
-      - name: Require exact protected-main CI eligibility
+      - name: Require exact source CI eligibility and identify its artifact
+        id: source
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ steps.source-token.outputs.token }}
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
-          & .\tools\release\assert-source-eligibility.ps1 -SourceSha $env:SOURCE_SHA
+          $eligible = & .\tools\release\assert-source-eligibility.ps1 -SourceSha $env:SOURCE_SHA
+          if (-not $eligible.SourceRunId -or -not $eligible.SourceRunAttempt -or -not $eligible.ArtifactId) {
+            throw 'Source eligibility did not return a verified run and artifact identity.'
+          }
+          "source_run_id=$($eligible.SourceRunId)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "source_run_attempt=$($eligible.SourceRunAttempt)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "artifact_id=$($eligible.ArtifactId)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Download the exact private source artifact without executing it
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          artifact-ids: ${{ steps.source.outputs.artifact_id }}
+          github-token: ${{ steps.source-token.outputs.token }}
+          repository: Snidget-lab/heat-toolkit
+          run-id: ${{ steps.source.outputs.source_run_id }}
+          path: ${{ runner.temp }}/heat3-source-candidate
+          digest-mismatch: error
+
+      - name: Verify source-bound candidate inventory and binary digests
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_RUN_ID: ${{ steps.source.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.source_run_attempt }}
+          ARTIFACT_ID: ${{ steps.source.outputs.artifact_id }}
+          EXPECTED_PRODUCT_ID: ${{ vars.HEAT3_OFFLINE_EXPECTED_PRODUCT_ID }}
+        run: |
+          & .\tools\release\assert-private-candidate-artifact.ps1 `
+            -CandidateDirectory (Join-Path $env:RUNNER_TEMP 'heat3-source-candidate') `
+            -SourceSha $env:SOURCE_SHA `
+            -SourceRunId $env:SOURCE_RUN_ID `
+            -SourceRunAttempt $env:SOURCE_RUN_ATTEMPT `
+            -ArtifactId $env:ARTIFACT_ID `
+            -ExpectedProductId $env:EXPECTED_PRODUCT_ID
