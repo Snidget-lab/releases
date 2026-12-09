@@ -1,0 +1,299 @@
+param([string]$WixRoot = $env:WIX)
+
+$ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    throw 'The private candidate composer fixture requires Windows.'
+}
+
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+$prefix = 'heat3-private-composer-test-'
+$root = [IO.Path]::GetFullPath((Join-Path $tempRoot ($prefix + [guid]::NewGuid().ToString('N'))))
+if (-not $root.StartsWith($tempRoot + $prefix, [StringComparison]::OrdinalIgnoreCase) -or
+    (Test-Path -LiteralPath $root)) {
+    throw 'Could not allocate an owned private composer fixture directory.'
+}
+
+$releaseRoot = $PSScriptRoot
+$artifactManifest = Join-Path $releaseRoot 'heat3-artifact-sign\Cargo.toml'
+$updateManifest = Join-Path $releaseRoot 'heat3-update-manifest\Cargo.toml'
+$artifactSigner = Join-Path $releaseRoot 'heat3-artifact-sign\target\debug\heat3-artifact-sign.exe'
+$updateSigner = Join-Path $releaseRoot 'heat3-update-manifest\target\debug\heat3-update-manifest.exe'
+$fixtureExampleRoot = Join-Path $releaseRoot 'heat3-artifact-sign\target\debug\examples'
+$fixtureGenerator = Join-Path $fixtureExampleRoot 'protected-pe-fixture.exe'
+$candidateValidator = Join-Path $releaseRoot 'assert-private-candidate-artifact.ps1'
+$composer = Join-Path $releaseRoot 'compose-private-candidate.ps1'
+$script:Certificates = [Collections.Generic.List[Security.Cryptography.X509Certificates.X509Certificate2]]::new()
+$environmentNames = @(
+    'HEAT3_ARTIFACT_SIGNING_SEED', 'HEAT_LICENSE_MANAGER_ARTIFACT_SIGNING_SEED', 'HEAT3_UPDATE_SIGNING_SEED',
+    'HEAT3_CODESIGN_SELF_SIGNED', 'HEAT3_CODESIGN_CERT_SHA256',
+    'HEAT3_CODESIGN_CERT_BASE64', 'HEAT3_CODESIGN_CERT_PASSWORD',
+    'HEAT_LICENSE_MANAGER_CODESIGN_SELF_SIGNED', 'HEAT_LICENSE_MANAGER_CODESIGN_CERT_SHA256',
+    'HEAT_LICENSE_MANAGER_CODESIGN_CERT_BASE64', 'HEAT_LICENSE_MANAGER_CODESIGN_CERT_PASSWORD'
+)
+$originalValues = @{}
+foreach ($name in $environmentNames) { $originalValues[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+
+function Set-ProcessEnvironment([string]$Name, [AllowNull()][string]$Value) {
+    [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+}
+
+function Get-FixtureCredentials([string]$Path) {
+    $values = @{}
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        $separator = $line.IndexOf('=')
+        if ($separator -le 0) { throw 'Fixture credential file has a malformed entry.' }
+        $name = $line.Substring(0, $separator)
+        if ($values.ContainsKey($name)) { throw 'Fixture credential file has a duplicate entry.' }
+        $values[$name] = $line.Substring($separator + 1)
+    }
+    return $values
+}
+
+function New-FixtureCertificate([string]$Profile) {
+    $subject = "CN=HEAT3 temporary composer $Profile fixture"
+    $certificate = New-SelfSignedCertificate -Subject $subject -Type CodeSigningCert `
+        -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 2048 `
+        -HashAlgorithm SHA256 -KeyUsage DigitalSignature -NotAfter (Get-Date).AddDays(2)
+    $script:Certificates.Add($certificate)
+    $passwordText = [guid]::NewGuid().ToString('N')
+    $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
+    $pfxPath = Join-Path $root "$Profile-fixture.pfx"
+    Export-PfxCertificate -Cert $certificate -FilePath $pfxPath -Password $password `
+        -ChainOption EndEntityCertOnly | Out-Null
+    $pfxBytes = [IO.File]::ReadAllBytes($pfxPath)
+    try { $encoded = [Convert]::ToBase64String($pfxBytes) }
+    finally {
+        [Array]::Clear($pfxBytes, 0, $pfxBytes.Length)
+        Remove-Item -LiteralPath $pfxPath -Force
+    }
+    $pin = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($certificate.RawData)).ToLowerInvariant()
+    $prefixName = if ($Profile -ceq 'buyer') { 'HEAT3_CODESIGN' } else { 'HEAT_LICENSE_MANAGER_CODESIGN' }
+    Set-ProcessEnvironment "${prefixName}_SELF_SIGNED" '1'
+    Set-ProcessEnvironment "${prefixName}_CERT_SHA256" $pin
+    Set-ProcessEnvironment "${prefixName}_CERT_BASE64" $encoded
+    Set-ProcessEnvironment "${prefixName}_CERT_PASSWORD" $passwordText
+    return [pscustomobject]@{ Thumbprint = $certificate.Thumbprint }
+}
+
+function Get-Sha256([string]$Path) {
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+try {
+    New-Item -ItemType Directory -Path $root | Out-Null
+    $templatePath = Join-Path $root 'template.exe'
+    $templateSource = Join-Path $root 'Fixture.cs'
+    $compileScript = Join-Path $root 'compile-fixture.ps1'
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (-not (Test-Path -LiteralPath $windowsPowerShell)) {
+        throw 'Windows PowerShell is required to compile the temporary x64 PE fixture.'
+    }
+    Set-Content -LiteralPath $templateSource -Encoding ASCII -Value @'
+public static class Heat3ComposerFixture {
+    public static int Main(string[] args) { return 0; }
+}
+'@
+    Set-Content -LiteralPath $compileScript -Encoding ASCII -Value @'
+param([string]$Source, [string]$Output)
+$parameters = [System.CodeDom.Compiler.CompilerParameters]::new()
+$parameters.CompilerOptions = '/platform:x64'
+$parameters.OutputAssembly = $Output
+$parameters.GenerateExecutable = $true
+Add-Type -Path $Source -CompilerParameters $parameters
+'@
+    & $windowsPowerShell -NoLogo -NoProfile -NonInteractive -File $compileScript $templateSource $templatePath
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $templatePath -PathType Leaf)) {
+        throw "Could not compile the temporary x64 PE template (exit $LASTEXITCODE)."
+    }
+
+    cargo build --manifest-path $artifactManifest --locked --bin heat3-artifact-sign
+    if ($LASTEXITCODE -ne 0) { throw 'Coordinator artifact signer fixture build failed.' }
+    cargo build --manifest-path $updateManifest --locked --bin heat3-update-manifest
+    if ($LASTEXITCODE -ne 0) { throw 'Coordinator update manifest signer fixture build failed.' }
+    cargo run --manifest-path $artifactManifest --locked --example protected-pe-fixture -- `
+        --template $templatePath --output (Join-Path $root ('heat3-protected-pe-fixture-' + [guid]::NewGuid().ToString('N')))
+    if ($LASTEXITCODE -ne 0) { throw 'Coordinator protected PE fixture generator failed.' }
+
+    $generatedRoot = @(Get-ChildItem -LiteralPath $root -Directory -Force |
+        Where-Object Name -Like 'heat3-protected-pe-fixture-*')[0].FullName
+    if (-not $generatedRoot) { throw 'Coordinator protected PE fixture output is missing.' }
+    $candidateRoot = Join-Path $root 'candidate'
+    New-Item -ItemType Directory -Path $candidateRoot | Out-Null
+    foreach ($name in @('buyer', 'seller')) {
+        Move-Item -LiteralPath (Join-Path $generatedRoot $name) -Destination (Join-Path $candidateRoot $name)
+    }
+    $licenseKeyringPath = Join-Path $root 'license-public-keyring.txt'
+    $credentialsPath = Join-Path $root 'fixture-credentials.env'
+    Move-Item -LiteralPath (Join-Path $generatedRoot 'license-public-keyring.txt') -Destination $licenseKeyringPath
+    Move-Item -LiteralPath (Join-Path $generatedRoot 'fixture-credentials.env') -Destination $credentialsPath
+    $credentials = Get-FixtureCredentials $credentialsPath
+    Remove-Item -LiteralPath $credentialsPath -Force
+
+    foreach ($mapping in @(
+        @{ Name = 'HEAT3_ARTIFACT_SIGNING_SEED'; Source = 'HEAT3_BUYER_ARTIFACT_SEED' },
+        @{ Name = 'HEAT_LICENSE_MANAGER_ARTIFACT_SIGNING_SEED'; Source = 'HEAT3_SELLER_ARTIFACT_SEED' },
+        @{ Name = 'HEAT3_UPDATE_SIGNING_SEED'; Source = 'HEAT3_UPDATE_SIGNING_SEED' }
+    )) { Set-ProcessEnvironment $mapping.Name $credentials[$mapping.Source] }
+
+    $productId = '1234567890abcdef1234567890abcdef'
+    $fileSpecs = @(
+        [pscustomobject]@{ Profile = 'buyer'; Path = 'buyer/heat3_povorotnik.exe' },
+        [pscustomobject]@{ Profile = 'buyer'; Path = 'buyer/heat-update-helper.exe' },
+        [pscustomobject]@{ Profile = 'seller'; Path = 'seller/heat-license-manager.exe' }
+    )
+    $records = foreach ($spec in $fileSpecs) {
+        $path = Join-Path $candidateRoot $spec.Path.Replace('/', '\')
+        $item = Get-Item -LiteralPath $path -Force
+        [ordered]@{
+            profile = $spec.Profile
+            path = $spec.Path
+            sha256 = Get-Sha256 $path
+            size_bytes = [long]$item.Length
+        }
+    }
+    $sourceSha = 'a' * 40
+    $sourceRunId = '48216620298'
+    $sourceRunAttempt = '1'
+    $artifactId = '9001'
+    $candidateIndex = [ordered]@{
+        schema_version = 1
+        source_repository = 'Snidget-lab/heat-toolkit'
+        source_ref = 'refs/heads/main'
+        source_commit = $sourceSha
+        source_tree_dirty = $false
+        fixture_only = $true
+        source_run_id = [long]$sourceRunId
+        source_run_attempt = [int]$sourceRunAttempt
+        product_id = $productId
+        public_build_diversifier = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([guid]::NewGuid().ToString('N')))).ToLowerInvariant()
+        buyer_version = '2.0.0'
+        seller_version = '0.1.0'
+        target = 'x86_64-pc-windows-msvc'
+        buyer_features = @('offline-release', 'online-updates')
+        seller_features = @('protected-exe')
+        files = @($records)
+    }
+    $candidateIndexPath = Join-Path $candidateRoot 'candidate-index.json'
+    $indexText = ($candidateIndex | ConvertTo-Json -Depth 10) + "`n"
+    [IO.File]::WriteAllText($candidateIndexPath, $indexText, [Text.UTF8Encoding]::new($false))
+    $indexSha = Get-Sha256 $candidateIndexPath
+    $artifactDigest = "sha256:$indexSha"
+    $coordinatorSha = 'b' * 40
+
+    $productionValidationRejectedFixture = $false
+    try {
+        & $candidateValidator -CandidateDirectory $candidateRoot -SourceSha $sourceSha `
+            -SourceRunId $sourceRunId -SourceRunAttempt $sourceRunAttempt -ArtifactId $artifactId `
+            -ExpectedProductId $productId | Out-Null
+    } catch { $productionValidationRejectedFixture = $true }
+    if (-not $productionValidationRejectedFixture) {
+        throw 'Production candidate validation accepted a fixture-only artifact.'
+    }
+
+    $buyerCertificate = New-FixtureCertificate 'buyer'
+    $sellerCertificate = New-FixtureCertificate 'seller'
+    $commonArguments = @{
+        CandidateDirectory = $candidateRoot
+        OutputDirectory = (Join-Path $root 'composed')
+        SourceSha = $sourceSha
+        SourceRunId = $sourceRunId
+        SourceRunAttempt = $sourceRunAttempt
+        SourceArtifactId = $artifactId
+        SourceArtifactDigest = $artifactDigest
+        ExpectedCandidateIndexSha256 = $indexSha
+        CoordinatorSha = $coordinatorSha
+        ExpectedProductId = $productId
+        LicensePublicKeyring = [IO.File]::ReadAllText($licenseKeyringPath)
+        LicenseKeyringFingerprint = $credentials.HEAT3_LICENSE_KEYRING_FINGERPRINT
+        BuyerArtifactPublicKeys = $credentials.HEAT3_BUYER_ARTIFACT_PUBLIC_KEYS
+        BuyerArtifactKeyFingerprint = $credentials.HEAT3_BUYER_ARTIFACT_FINGERPRINT
+        BuyerArtifactKeyId = $credentials.HEAT3_BUYER_ARTIFACT_KEY_ID
+        SellerArtifactPublicKeys = $credentials.HEAT3_SELLER_ARTIFACT_PUBLIC_KEYS
+        SellerArtifactKeyFingerprint = $credentials.HEAT3_SELLER_ARTIFACT_FINGERPRINT
+        SellerArtifactKeyId = $credentials.HEAT3_SELLER_ARTIFACT_KEY_ID
+        UpdatePublicKeyring = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING
+        UpdateKeyringFingerprint = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT
+        UpdatePrimaryKeyId = $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID
+        ArchiveDate = '20261209'
+        WixRoot = $WixRoot
+        ArtifactSignerPath = $artifactSigner
+        UpdateManifestSignerPath = $updateSigner
+        CandidateValidatorPath = $candidateValidator
+    }
+    $fixtureArguments = $commonArguments.Clone()
+    $fixtureArguments.FixtureOnly = $true
+    & $composer @fixtureArguments | Out-Null
+
+    $buyerOutput = Join-Path $commonArguments.OutputDirectory 'buyer'
+    $sellerOutput = Join-Path $commonArguments.OutputDirectory 'seller'
+    $buyerProvenance = Get-Content -LiteralPath (Join-Path $buyerOutput 'release-provenance.json') -Raw | ConvertFrom-Json
+    $sellerProvenance = Get-Content -LiteralPath (Join-Path $sellerOutput 'release-provenance.json') -Raw | ConvertFrom-Json
+    if ($buyerProvenance.fixture_only -ne $true -or $buyerProvenance.application -cne 'buyer' -or
+        $buyerProvenance.product_id -cne $productId -or $sellerProvenance.fixture_only -ne $true -or
+        $sellerProvenance.application -cne 'seller' -or $null -ne $sellerProvenance.product_id) {
+        throw 'Buyer/seller provenance does not preserve the synthetic fixture and product boundary.'
+    }
+    $buyerNames = @(Get-ChildItem -LiteralPath $buyerOutput -File | ForEach-Object Name | Sort-Object)
+    $sellerNames = @(Get-ChildItem -LiteralPath $sellerOutput -File | ForEach-Object Name | Sort-Object)
+    $expectedBuyer = @('SHA256SUMS', 'heat3_povorotnik-2.0.0-20261209.zip', 'heat3_povorotnik-2.0.0.msi', 'release-provenance.json', 'update-manifest-v1.json') | Sort-Object
+    $expectedSeller = @('SHA256SUMS', 'heat-license-manager-0.1.0-20261209.zip', 'heat-license-manager-0.1.0.msi', 'release-provenance.json') | Sort-Object
+    if ($buyerNames.Count -ne $expectedBuyer.Count -or
+        @(Compare-Object -ReferenceObject $expectedBuyer -DifferenceObject $buyerNames -CaseSensitive).Count -gt 0 -or
+        $sellerNames.Count -ne $expectedSeller.Count -or
+        @(Compare-Object -ReferenceObject $expectedSeller -DifferenceObject $sellerNames -CaseSensitive).Count -gt 0) {
+        throw 'Buyer/seller composer staging does not match the exact asset allowlists.'
+    }
+    $archiveOutput = Join-Path $root 'archive-output'
+    $archiveArguments = @{
+        BuyerDirectory = $buyerOutput
+        SellerDirectory = $sellerOutput
+        OutputDirectory = $archiveOutput
+        SourceSha = $sourceSha
+        ProductId = $productId
+        Version = '2.0.0'
+        SellerVersion = '0.1.0'
+        SourceRunId = $sourceRunId
+        SourceRunAttempt = $sourceRunAttempt
+        SourceArtifactId = $artifactId
+        SourceArtifactDigest = $artifactDigest
+        CoordinatorSha = $coordinatorSha
+        CandidateIndexSha256 = $indexSha
+        LicenseKeyringFingerprint = $credentials.HEAT3_LICENSE_KEYRING_FINGERPRINT
+        BuyerArtifactKeyFingerprint = $credentials.HEAT3_BUYER_ARTIFACT_FINGERPRINT
+        SellerArtifactKeyFingerprint = $credentials.HEAT3_SELLER_ARTIFACT_FINGERPRINT
+        UpdateKeyringFingerprint = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT
+        UpdateManifestKeyId = $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID
+    }
+    $privateArchiveRejectedFixture = $false
+    try { & (Join-Path $releaseRoot 'prepare-private-archive.ps1') @archiveArguments | Out-Null }
+    catch {
+        if ($_.Exception.Message -notlike 'The buyer provenance does not match*') { throw }
+        $privateArchiveRejectedFixture = $true
+    }
+    if (-not $privateArchiveRejectedFixture -or (Test-Path -LiteralPath $archiveOutput)) {
+        throw 'Fixture-only composer output must be rejected before private archive creation.'
+    }
+    $updateVerify = @('verify', '--msi', (Join-Path $buyerOutput 'heat3_povorotnik-2.0.0.msi'),
+        '--manifest', (Join-Path $buyerOutput 'update-manifest-v1.json'), '--product-id', $productId,
+        '--version', '2.0.0', '--keyring', $credentials.HEAT3_UPDATE_PUBLIC_KEYRING,
+        '--keyring-fingerprint', $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT,
+        '--primary-key-id', $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID,
+        '--allowed-url-rules', 'github.com|/Snidget-lab/releases/releases/')
+    & $updateSigner @updateVerify | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Final synthetic buyer update manifest verification failed.' }
+    Write-Output 'PASS: composer emitted separate fixture-only buyer and seller packages, verified signatures, update manifest, provenance, checksums, and rejected fixture input from production validation and private archive creation.'
+} finally {
+    foreach ($name in $environmentNames) { Set-ProcessEnvironment $name $originalValues[$name] }
+    foreach ($certificate in $script:Certificates) {
+        $storePath = "Cert:\CurrentUser\My\$($certificate.Thumbprint)"
+        if (Test-Path -LiteralPath $storePath) { Remove-Item -LiteralPath $storePath -Force }
+        $certificate.Dispose()
+    }
+    if (Test-Path -LiteralPath $root) {
+        $resolved = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $root).Path)
+        if (-not $resolved.StartsWith($tempRoot + $prefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Refusing to remove a composer fixture outside its owned temp prefix.'
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

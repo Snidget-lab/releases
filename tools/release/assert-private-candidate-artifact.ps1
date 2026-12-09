@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory = $true)][string]$SourceRunId,
     [Parameter(Mandatory = $true)][string]$SourceRunAttempt,
     [Parameter(Mandatory = $true)][string]$ArtifactId,
-    [Parameter(Mandatory = $true)][string]$ExpectedProductId
+    [Parameter(Mandatory = $true)][string]$ExpectedProductId,
+    [switch]$AllowFixtureOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -93,7 +94,7 @@ if ([int]$index.schema_version -ne 1 -or
     [string]$index.source_repository -cne 'Snidget-lab/heat-toolkit' -or
     [string]$index.source_ref -cne 'refs/heads/main' -or
     [string]$index.source_commit -cne $SourceSha -or
-    $index.source_tree_dirty -ne $false -or $index.fixture_only -ne $false -or
+    $index.source_tree_dirty -ne $false -or $index.fixture_only -ne [bool]$AllowFixtureOnly -or
     [long]$index.source_run_id -ne [long]$SourceRunId -or
     [int]$index.source_run_attempt -ne [int]$SourceRunAttempt -or
     [string]$index.product_id -cne $ExpectedProductId -or

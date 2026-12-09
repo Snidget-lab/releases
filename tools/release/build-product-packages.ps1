@@ -14,12 +14,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-    throw 'The package-layout fixture requires Windows Installer tooling.'
+    throw 'Product package creation requires Windows Installer tooling.'
 }
 if ($BuyerVersion -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
     $SellerVersion -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
     $ArchiveDate -cnotmatch '^[0-9]{8}$') {
-    throw 'Fixture versions or archive date are not canonical.'
+    throw 'Package versions or archive date are not canonical.'
 }
 
 $toolCandidates = @(
@@ -50,10 +50,10 @@ foreach ($candidate in $toolCandidates) {
 }
 if (-not $wix) { throw 'Pinned WiX Toolset 3.14.1 compiler, linker, decompiler, and UI extension are required.' }
 
-function Resolve-FixtureFile([string]$Path, [string]$Name) {
+function Resolve-InputFile([string]$Path, [string]$Name) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0) {
-        throw "$Name must be a non-empty regular fixture file."
+        throw "$Name must be a non-empty regular file."
     }
     return [IO.Path]::GetFullPath($item.FullName)
 }
@@ -64,7 +64,7 @@ function Resolve-EmptyOutput([string]$Path, [string]$Role) {
         $item = Get-Item -LiteralPath $full -Force
         if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             @(Get-ChildItem -LiteralPath $full -Force).Count -ne 0) {
-            throw "$Role fixture output must be an empty real directory."
+            throw "$Role package output must be an empty real directory."
         }
     } else {
         New-Item -ItemType Directory -Path $full | Out-Null
@@ -85,7 +85,7 @@ function Assert-SeparatePaths([string[]]$Inputs, [string[]]$Outputs) {
                 $out.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or
                 [IO.Path]::GetFullPath($input).StartsWith($out + [IO.Path]::DirectorySeparatorChar,
                     [StringComparison]::OrdinalIgnoreCase)) {
-                throw 'Fixture inputs and output directories must not overlap.'
+                throw 'Input files and output directories must not overlap.'
             }
         }
     }
@@ -129,7 +129,7 @@ function Assert-MsiPayload([string]$MsiPath, [object[]]$ExpectedFiles, [string]$
         if (-not (Test-Path -LiteralPath $exported -PathType Leaf) -or
             (Get-Item -LiteralPath $exported).Length -ne (Get-Item -LiteralPath $expected.Path).Length -or
             (Get-Sha256 $exported) -cne (Get-Sha256 $expected.Path)) {
-            throw "MSI payload '$($expected.Id)' differs from its isolated fixture input."
+            throw "MSI payload '$($expected.Id)' differs from its exact input file."
         }
     }
     $actualExportNames = @(Get-ChildItem -LiteralPath (Join-Path $exportRoot 'File') -File | ForEach-Object Name | Sort-Object)
@@ -140,11 +140,11 @@ function Assert-MsiPayload([string]$MsiPath, [object[]]$ExpectedFiles, [string]$
     }
 }
 
-$buyerExecutable = Resolve-FixtureFile $BuyerExecutable 'Buyer executable'
-$buyerIntegrity = Resolve-FixtureFile $BuyerIntegrity 'Buyer integrity sidecar'
-$buyerHelper = Resolve-FixtureFile $BuyerUpdateHelper 'Buyer update helper'
-$sellerExecutable = Resolve-FixtureFile $SellerExecutable 'Seller executable'
-$sellerIntegrity = Resolve-FixtureFile $SellerIntegrity 'Seller integrity sidecar'
+$buyerExecutable = Resolve-InputFile $BuyerExecutable 'Buyer executable'
+$buyerIntegrity = Resolve-InputFile $BuyerIntegrity 'Buyer integrity sidecar'
+$buyerHelper = Resolve-InputFile $BuyerUpdateHelper 'Buyer update helper'
+$sellerExecutable = Resolve-InputFile $SellerExecutable 'Seller executable'
+$sellerIntegrity = Resolve-InputFile $SellerIntegrity 'Seller integrity sidecar'
 $buyerOutput = Resolve-EmptyOutput $BuyerOutputDirectory 'Buyer'
 $sellerOutput = Resolve-EmptyOutput $SellerOutputDirectory 'Seller'
 Assert-SeparatePaths -Inputs @($buyerExecutable, $buyerIntegrity, $buyerHelper, $sellerExecutable, $sellerIntegrity) `
@@ -152,10 +152,10 @@ Assert-SeparatePaths -Inputs @($buyerExecutable, $buyerIntegrity, $buyerHelper, 
 if ($buyerOutput.Equals($sellerOutput, [StringComparison]::OrdinalIgnoreCase) -or
     $buyerOutput.StartsWith($sellerOutput + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
     $sellerOutput.StartsWith($buyerOutput + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Buyer and seller fixture outputs must be separate.'
+    throw 'Buyer and seller package outputs must be separate.'
 }
 
-$buildPrefix = 'heat3-package-layout-build-'
+$buildPrefix = 'heat3-product-package-build-'
 $buildRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ($buildPrefix + [guid]::NewGuid().ToString('N'))))
 if (-not $buildRoot.StartsWith([IO.Path]::GetTempPath().TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar + $buildPrefix,
         [StringComparison]::OrdinalIgnoreCase) -or (Test-Path -LiteralPath $buildRoot)) {
@@ -234,12 +234,12 @@ try {
                 finally { $sha.Dispose(); $stream.Dispose() }
                 if ($entry.Length -ne (Get-Item -LiteralPath $expectedEntry.Path).Length -or
                     $digest -cne (Get-Sha256 $expectedEntry.Path)) {
-                    throw "ZIP entry '$($expectedEntry.Name)' differs from its isolated fixture input."
+                    throw "ZIP entry '$($expectedEntry.Name)' differs from its exact input file."
                 }
             }
         } finally { $zip.Dispose() }
     }
-    Write-Output "Built isolated MSI/ZIP package-layout fixtures with WiX 3.14.1; buyer payload=3 files, seller payload=2 files. No signing, provenance, network, or release action was performed."
+    Write-Output 'Built separate buyer/seller MSI and ZIP packages with WiX 3.14.1 and verified each payload allowlist. No signing, provenance, network, or release action was performed.'
 } finally {
     if (Test-Path -LiteralPath $buildRoot) {
         $resolved = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $buildRoot).Path)

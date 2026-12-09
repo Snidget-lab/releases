@@ -309,3 +309,27 @@ Windows runner passed both Rust crates' formatting, Clippy, and tests, the
 manifest CLI help, private archive and mocked uploader fixtures, and WiX
 buyer/seller MSI/ZIP inspection. This validates fixture and tool behavior; it
 does not execute production signing or publication.
+
+## Offline buyer/seller candidate composer
+
+`tools/release/compose-private-candidate.ps1` now composes an already validated
+source candidate into separate buyer and seller staging directories. It checks
+the exact candidate index, source run/attempt/artifact identity, Product ID,
+license keyring fingerprint, artifact signing keys, update keyring, and pinned
+per-product Authenticode inputs before touching package outputs. It signs each
+EXE with Authenticode first, adds and verifies whole-file integrity sidecars,
+builds isolated MSI/ZIP packages, signs the final buyer MSI bytes into the
+product-scoped update manifest, verifies the EXEs extracted from both ZIPs,
+then writes schema-7 provenance and exact-file `SHA256SUMS` records. The seller
+staging contains no buyer update manifest or buyer Product ID.
+
+The credential-free Windows fixture generates random Ed25519 keys and
+self-signed test certificates. Its source candidate is explicitly marked
+`fixture_only`; normal candidate validation and private-archive preparation
+reject it before any archive output is created. The fixture checks buyer/seller
+asset allowlists, manifest verification, provenance, checksums, and that
+production validation rejects fixture-only input. It has no network or
+publication call. Local Windows execution passed with WiX 3.14.1; the updated
+Blacksmith run is pending. No production key, source candidate, release, or
+signing workflow was used, and this standalone composer is not wired into the
+protected production workflow.

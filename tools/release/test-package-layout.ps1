@@ -27,7 +27,7 @@ try {
     }
     foreach ($path in $payloads.Keys) { [IO.File]::WriteAllBytes($path, $payloads[$path]) }
 
-    & (Join-Path $PSScriptRoot 'build-package-layout-fixture.ps1') `
+    & (Join-Path $PSScriptRoot 'build-product-packages.ps1') `
         -BuyerExecutable (Join-Path $buyer 'heat3_povorotnik.exe') `
         -BuyerIntegrity (Join-Path $buyer 'heat3_povorotnik.exe.integrity') `
         -BuyerUpdateHelper (Join-Path $buyer 'heat-update-helper.exe') `

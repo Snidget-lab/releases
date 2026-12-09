@@ -13,7 +13,7 @@ if (-not $root.StartsWith($tempRoot + $prefix, [StringComparison]::OrdinalIgnore
 }
 
 $script = Join-Path $PSScriptRoot 'sign-authenticode.ps1'
-$packageBuilder = Join-Path $PSScriptRoot 'build-package-layout-fixture.ps1'
+$packageBuilder = Join-Path $PSScriptRoot 'build-product-packages.ps1'
 $certificates = [Collections.Generic.List[Security.Cryptography.X509Certificates.X509Certificate2]]::new()
 $originalValues = @{}
 $envNames = @(
@@ -40,7 +40,11 @@ public static class Heat3AuthenticodeFixture {
 '@
         Set-Content -LiteralPath $compiler -Encoding ASCII -Value @'
 param([string]$Source, [string]$Output)
-Add-Type -Path $Source -OutputAssembly $Output -OutputType ConsoleApplication
+$parameters = [System.CodeDom.Compiler.CompilerParameters]::new()
+$parameters.CompilerOptions = '/platform:x64'
+$parameters.OutputAssembly = $Output
+$parameters.GenerateExecutable = $true
+Add-Type -Path $Source -CompilerParameters $parameters
 '@
         & $windowsPowerShell -NoLogo -NoProfile -NonInteractive -File $compiler $source $script:fixtureExecutable
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $script:fixtureExecutable)) {

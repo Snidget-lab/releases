@@ -9,7 +9,10 @@ on:
       - 'tools/release/prepare-private-archive.ps1'
       - 'tools/release/publish-private-archive.ps1'
       - 'tools/release/test-private-archive.ps1'
-      - 'tools/release/build-package-layout-fixture.ps1'
+      - 'tools/release/assert-private-candidate-artifact.ps1'
+      - 'tools/release/compose-private-candidate.ps1'
+      - 'tools/release/test-private-candidate-composer.ps1'
+      - 'tools/release/build-product-packages.ps1'
       - 'tools/release/heat3-package-layout.wxs'
       - 'tools/release/test-package-layout.ps1'
       - 'tools/release/PinnedAuthenticode.cs'
@@ -25,7 +28,10 @@ on:
       - 'tools/release/prepare-private-archive.ps1'
       - 'tools/release/publish-private-archive.ps1'
       - 'tools/release/test-private-archive.ps1'
-      - 'tools/release/build-package-layout-fixture.ps1'
+      - 'tools/release/assert-private-candidate-artifact.ps1'
+      - 'tools/release/compose-private-candidate.ps1'
+      - 'tools/release/test-private-candidate-composer.ps1'
+      - 'tools/release/build-product-packages.ps1'
       - 'tools/release/heat3-package-layout.wxs'
       - 'tools/release/test-package-layout.ps1'
       - 'tools/release/PinnedAuthenticode.cs'
@@ -95,3 +101,7 @@ jobs:
       - name: Verify pinned Authenticode for synthetic buyer/seller fixtures
         shell: pwsh
         run: pwsh -NoLogo -NoProfile -File tools/release/test-pinned-authenticode.ps1
+
+      - name: Compose isolated buyer/seller packages from protected PE fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-private-candidate-composer.ps1
