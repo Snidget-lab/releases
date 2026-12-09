@@ -127,6 +127,9 @@ Test-Rejected 'approval by integration actor only' {
 Test-Rejected 'approval by workflow initiator only' {
     param($x) $x.associated_pull_requests[0].reviews[0].user.login = 'workflow-actor'
 }
+Test-Rejected 'review without attributable identity' { param($x) $x.associated_pull_requests[0].reviews[0].user.login = '' }
+Test-Rejected 'review without submission timestamp' { param($x) $x.associated_pull_requests[0].reviews[0].submitted_at = '' }
+Test-Rejected 'review timestamp without timezone' { param($x) $x.associated_pull_requests[0].reviews[0].submitted_at = '2026-12-09T08:30:00' }
 Test-Rejected 'approval by source commit author only' {
     param($x) $x.associated_pull_requests[0].reviews[0].user.login = 'source-author'
 }
@@ -180,4 +183,4 @@ Test-Rejected 'newer exact-SHA main run failed' {
 }
 Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 35 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 38 fail-closed cases).'

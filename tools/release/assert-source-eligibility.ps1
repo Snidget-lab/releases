@@ -94,10 +94,15 @@ function Assert-IndependentMergedPullRequest([object]$State) {
             [string]$association.head_commit.committer.login
         ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.ToLowerInvariant() }
 
-        $reviews = @($association.reviews | Where-Object {
-            $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_.user.login) -and
-            -not [string]::IsNullOrWhiteSpace([string]$_.submitted_at)
-        })
+        $reviews = @($association.reviews)
+        foreach ($review in $reviews) {
+            if ($null -eq $review -or
+                [string]::IsNullOrWhiteSpace([string]$review.user.login) -or
+                [string]::IsNullOrWhiteSpace([string]$review.submitted_at)) {
+                throw 'GitHub returned a review without an attributable identity or submission timestamp.'
+            }
+            $null = ConvertTo-StrictTimestamp ([string]$review.submitted_at) 'PR review timestamp'
+        }
         $reviewGroups = @($reviews | Group-Object -Property { ([string]$_.user.login).ToLowerInvariant() })
         foreach ($group in $reviewGroups) {
             $ordered = @($group.Group | Sort-Object -Property @{
