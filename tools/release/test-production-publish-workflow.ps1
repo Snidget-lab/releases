@@ -23,6 +23,8 @@ $orderedSteps = @(
     'Build coordinator buyer verifiers',
     'Create a private-archive-only read token',
     'Download and validate only the signed buyer bundle',
+    'Create a fresh source-read-only App token for final admission',
+    'Revalidate exact source main, independent PR approval and candidate artifact before publication',
     'Create a public-repository-only write token after validation',
     'Publish only buyer allowlisted assets and read back the release',
     'Always clean buyer publication temporary files'
@@ -41,7 +43,7 @@ $publishStep = [regex]::Match($workflow, '(?ms)^      - name: Publish only buyer
 if (-not $readToken.Success -or $readToken.Groups['body'].Value -notmatch 'repositories: private-releases' -or
     $readToken.Groups['body'].Value -notmatch 'permission-contents: read' -or
     $readToken.Groups['body'].Value -match 'permission-contents: write' -or
-    -not $writeToken.Success -or $writeToken.Groups['body'].Value -notmatch 'repositories: releases' -or
+    -not $writeToken.Success -or $writeToken.Groups['body'].Value -notmatch 'repositories: \\$\\{\\{ vars\\.HEAT3_BUYER_FEED_REPOSITORY \\}\\}' -or
     $writeToken.Groups['body'].Value -notmatch 'permission-contents: write' -or
     $writeToken.Groups['body'].Value -match 'permission-actions:' -or
     -not $prepareStep.Success -or $prepareStep.Groups['body'].Value -notmatch '-Mode Prepare' -or
@@ -49,12 +51,18 @@ if (-not $readToken.Success -or $readToken.Groups['body'].Value -notmatch 'repos
     $prepareStep.Groups['body'].Value -match 'HEAT3_PUBLIC_RELEASE_WRITE_TOKEN:' -or
     -not $publishStep.Success -or $publishStep.Groups['body'].Value -notmatch '-Mode Publish' -or
     $publishStep.Groups['body'].Value -notmatch 'HEAT3_PUBLIC_RELEASE_WRITE_TOKEN:' -or
-    $publishStep.Groups['body'].Value -match 'HEAT3_PRIVATE_ARCHIVE_READ_TOKEN:') {
+    $publishStep.Groups['body'].Value -notmatch 'HEAT3_PRIVATE_ARCHIVE_READ_TOKEN:' -or
+    $publishStep.Groups['body'].Value -notmatch '-PrivateArchiveReleaseId' -or
+    $publishStep.Groups['body'].Value -notmatch '-BuyerRepository' -or
+    $publishStep.Groups['body'].Value -notmatch '-BuyerReleaseUrl' -or
+    -not $sourceReadToken.Success -or $sourceReadToken.Groups['body'].Value -notmatch 'permission-pull-requests: read' -or
+    -not $sourceRevalidation.Success -or $sourceRevalidation.Groups['body'].Value -notmatch 'assert-source-eligibility.ps1' -or
+    $sourceRevalidation.Groups['body'].Value -notmatch 'source_artifact_digest') {
     throw 'Private read and public write credentials must be scoped, separate, and created in order.'
 }
 if ([regex]::Matches($workflow, 'secrets\.HEAT3_PRIVATE_ARCHIVE_APP_PRIVATE_KEY\b').Count -ne 1 -or
     [regex]::Matches($workflow, 'secrets\.HEAT3_PUBLIC_RELEASE_APP_PRIVATE_KEY\b').Count -ne 1 -or
-    [regex]::Matches($workflow, 'HEAT3_PRIVATE_ARCHIVE_READ_TOKEN:').Count -ne 1 -or
+    [regex]::Matches($workflow, 'HEAT3_PRIVATE_ARCHIVE_READ_TOKEN:').Count -ne 2 -or
     [regex]::Matches($workflow, 'HEAT3_PUBLIC_RELEASE_WRITE_TOKEN:').Count -ne 1) {
     throw 'Each app credential must be used only by its designated stage.'
 }
@@ -68,6 +76,10 @@ if ($downloadCalls.Count -ne 3 -or
     throw 'Private archive staging must request only index, signature, and buyer-bundle asset IDs.'
 }
 if ($publisher -match '/releases/latest' -or
+    $publisher -match 'repos/Snidget-lab/releases' -or
+    $publisher -notmatch 'Assert-PrivateArchiveInventory' -or
+    $publisher -notmatch 'buyer_repository' -or
+    $publisher -notmatch 'buyer_release_url' -or
     $publisher -notmatch 'make_latest = ''false''' -or
     $publisher -notmatch '\$tag = "\$productId-v\$version"' -or
     $publisher -notmatch 'Buyer release version must be newer than the latest published version' -or
@@ -75,4 +87,7 @@ if ($publisher -match '/releases/latest' -or
     throw 'Buyer publisher must use a monotonic product tag, never generic latest, and verify exact public read-back.'
 }
 
-Write-Output 'Production buyer-publication workflow contract tests: PASS (approval order, scoped tokens, signed buyer-only input, product tag, and cleanup).'
+if ($workflow -match 'repositories: releases' -or $workflow -match 'https://github.com/Snidget-lab/releases/releases/') {
+    throw 'Buyer publication must not target the coordinator repository.'
+}
+Write-Output 'Production buyer-publication workflow contract tests: PASS (source revalidation, scoped tokens, separate buyer feed, archive readback, product tag, and cleanup).'
