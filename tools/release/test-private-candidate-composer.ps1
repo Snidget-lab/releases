@@ -279,7 +279,7 @@ Add-Type -Path $Source -CompilerParameters $parameters
     }
     $updateVerify = @('verify', '--msi', (Join-Path $buyerOutput 'heat3_povorotnik-2.0.0.msi'),
         '--manifest', (Join-Path $buyerOutput 'update-manifest-v1.json'), '--product-id', $productId,
-        '--version', '2.0.0', '--keyring', $credentials.HEAT3_UPDATE_PUBLIC_KEYRING,
+        '--version', '2.0.0', '--repository', 'Snidget-lab/heat3-buyer-fixture', '--keyring', $credentials.HEAT3_UPDATE_PUBLIC_KEYRING,
         '--keyring-fingerprint', $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT,
         '--primary-key-id', $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID,
         '--allowed-url-rules', 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/')
