@@ -153,10 +153,11 @@ The live source state is not release-eligible. Source `main` remains at
 failed at `rust-client / Check source hygiene`. Draft source PR #154 at
 `be538b81f8a8c18dc664cc9d43dd53c3a2266fff` is not merged. Exact push run
 [48194953080](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48194953080)
-has `hostile-input-fuzz`, `rust-msrv`, `license-admin`, `offline-license-vault`,
-and `release-secret-scan` successful; `rust-client` is still running. Exact PR
-run [48194964781](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48194964781)
-has all six required checks successful. The candidate builder, source signer,
+and exact PR run
+[48194964781](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48194964781)
+both completed successfully with all six required checks, including
+`hostile-input-fuzz` and `rust-client`.
+The candidate builder, source signer,
 and publisher are skipped. These are feature-branch runs, not a
 protected-main run, and no eligible candidate artifact exists. The eligibility
 gate rejects the current main and the unmerged candidate.
