@@ -20,7 +20,10 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
         $State.repository.default_branch -cne 'main') {
         throw 'Release source must be the private Snidget-lab/heat-toolkit repository with default branch main.'
     }
-    if ($Sha -cnotmatch '^[0-9a-f]{40}$') {
+    if ($State.main_branch.name -cne 'main' -or $State.main_branch.protected -ne $true) {
+        throw 'Source main must be protected by active branch protection or rulesets before release eligibility.'
+    }
+    if ($Sha -cnotmatch '^[0-9a-f]{40}$')
         throw 'Source SHA must be one full lowercase 40-character commit ID.'
     }
     if ($State.comparison.status -cnotin @('ahead', 'identical') -or
@@ -114,8 +117,8 @@ function Get-GitHubJson([string]$Path) {
 
 $repositoryState = Get-GitHubJson "repos/$Repository"
 $defaultBranch = [string]$repositoryState.default_branch
+$branchState = Get-GitHubJson "repos/$Repository/branches/$([Uri]::EscapeDataString($defaultBranch))"
 if (-not $SourceSha) {
-    $branchState = Get-GitHubJson "repos/$Repository/branches/$([Uri]::EscapeDataString($defaultBranch))"
     $SourceSha = [string]$branchState.commit.sha
 }
 if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') {
@@ -130,7 +133,7 @@ $matchingRuns = @($workflowRuns | Where-Object {
     $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
 } | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
 if ($matchingRuns.Count -eq 0) {
-    $state = [pscustomobject]@{ repository = $repositoryState; comparison = $comparison; workflow_runs = @(); jobs = @(); default_branch_sha = $SourceSha }
+    $state = [pscustomobject]@{ repository = $repositoryState; main_branch = $branchState; comparison = $comparison; workflow_runs = @(); jobs = @(); default_branch_sha = $SourceSha }
     Assert-SourceEligibility -State $state -Sha $SourceSha
 }
 $run = $matchingRuns[0]
@@ -149,6 +152,7 @@ while ($artifacts.Count -lt $expectedArtifactCount -and $page -le 100) {
 if ($artifacts.Count -lt $expectedArtifactCount) { throw 'Source run has too many artifacts to inspect safely.' }
 $state = [pscustomobject]@{
     repository = $repositoryState
+    main_branch = $branchState
     comparison = $comparison
     workflow_runs = $workflowRuns
     jobs = @($jobsResponse.jobs)
