@@ -27,8 +27,6 @@ pub const MAX_PAYLOAD_BYTES: usize = 8 * 1024;
 pub const MAX_ASSET_SIZE_BYTES: u64 = 2_000_000_000;
 pub const MAX_ARCHIVE_INDEX_BYTES: usize = 1024 * 1024;
 const KEYRING_FINGERPRINT_DOMAIN: &[u8] = b"heat-toolkit/update-public-keyring/v1\0";
-const RELEASE_REPOSITORY: &str = "Snidget-lab/releases";
-const RELEASE_GITHUB_PATH_PREFIX: &str = "/Snidget-lab/releases/releases/";
 const FIXTURE_PUBLIC_KEYS: [[u8; 32]; 3] = [
     [
         0x55, 0x5f, 0x46, 0x9c, 0x22, 0x18, 0x8e, 0x90, 0x01, 0x5b, 0xdd, 0x85, 0xb8, 0x89, 0x67,
@@ -435,11 +433,11 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), ManifestError> {
 }
 
 fn validate_profile(profile: &SigningProfile) -> Result<ValidatedProfile, ManifestError> {
-    if profile.repository != RELEASE_REPOSITORY
+    if !valid_buyer_repository(&profile.repository)
         || !valid_product_id(&profile.product_id)
         || !canonical_stable_version(&profile.version)
         || !valid_key_id(&profile.primary_key_id)
-        || !valid_url_rules(&profile.allowed_url_rules)
+        || !valid_url_rules(&profile.allowed_url_rules, &profile.repository)
         || profile.keyring_text.is_empty()
         || profile.keyring_text.len() > 4096
         || profile.keyring_text.chars().any(char::is_control)
@@ -512,7 +510,20 @@ fn keyring_fingerprint(keys: &BTreeMap<String, [u8; 32]>) -> String {
     lower_hex(&digest.finalize())
 }
 
-fn valid_url_rules(value: &str) -> bool {
+fn valid_buyer_repository(value: &str) -> bool {
+    let Some((owner, name)) = value.split_once('/') else {
+        return false;
+    };
+    owner == "Snidget-lab"
+        && !name.is_empty()
+        && name.len() <= 100
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+        })
+        && !matches!(name.to_ascii_lowercase().as_str(), "releases" | "private-releases" | "heat-toolkit")
+}
+
+fn valid_url_rules(value: &str, repository: &str) -> bool {
     if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
         return false;
     }
@@ -531,7 +542,8 @@ fn valid_url_rules(value: &str) -> bool {
             return false;
         }
         if host == "github.com" {
-            if path != RELEASE_GITHUB_PATH_PREFIX {
+            let expected_path = format!("/{repository}/releases/");
+            if path != expected_path {
                 return false;
             }
             has_github = true;
@@ -659,11 +671,11 @@ mod tests {
         let profile = SigningProfile {
             product_id: "1234567890abcdef1234567890abcdef".into(),
             version: "2.0.0".into(),
-            repository: RELEASE_REPOSITORY.into(),
+            repository: "Snidget-lab/heat3-buyer-fixture".into(),
             keyring_fingerprint: keyring_fingerprint(&keys),
             keyring_text,
             primary_key_id: "release-2026".into(),
-            allowed_url_rules: format!("github.com|{RELEASE_GITHUB_PATH_PREFIX}"),
+            allowed_url_rules: "github.com|/Snidget-lab/heat3-buyer-fixture/releases/".into(),
         };
         (seed, profile)
     }
@@ -689,7 +701,7 @@ mod tests {
     #[test]
     fn signs_and_verifies_exact_private_archive_index_bytes() {
         let (seed, profile) = fixture_key();
-        let index = br#"{"schema_version":3,"product_id":"1234567890abcdef1234567890abcdef","version":"2.0.0"}"#;
+        let index = br#"{"schema_version":4,"product_id":"1234567890abcdef1234567890abcdef","version":"2.0.0","buyer_repository":"Snidget-lab/heat3-buyer-fixture","buyer_release_url":"https://github.com/Snidget-lab/heat3-buyer-fixture/releases/"}"#;
         let signature = sign_archive_index(index, &profile, &seed).unwrap();
         verify_archive_index(index, &signature, &profile).unwrap();
 
@@ -809,7 +821,7 @@ mod tests {
             Err(ManifestError::InvalidProfile)
         ));
 
-        profile.allowed_url_rules = "github.com|/Snidget-lab/releases/".into();
+        profile.allowed_url_rules = "github.com|/Snidget-lab/releases/releases/".into();
         assert!(matches!(
             validate_profile(&profile),
             Err(ManifestError::InvalidProfile)
