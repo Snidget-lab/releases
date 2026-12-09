@@ -517,9 +517,9 @@ fn valid_buyer_repository(value: &str) -> bool {
     owner == "Snidget-lab"
         && !name.is_empty()
         && name.len() <= 100
-        && name.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-        })
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
         && !matches!(
             name.to_ascii_lowercase().as_str(),
             "releases" | "private-releases" | "heat-toolkit"
