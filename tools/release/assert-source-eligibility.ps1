@@ -174,7 +174,11 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
         }
     }
 
-    if ([string]$run.id -cnotmatch '^[1-9][0-9]{0,18}
+    if ([string]$run.id -cnotmatch '^[1-9][0-9]{0,18}\z' -or
+        [string]$run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}\z') {
+        throw 'The exact source run ID or attempt is missing or noncanonical.'
+    }
+    $expectedArtifactName = "heat3-private-source-candidate-$Sha-run-$($run.id)-attempt-$($run.run_attempt)"
     $matchingArtifacts = @($State.artifacts | Where-Object { $_.name -ceq $expectedArtifactName })
     if ($matchingArtifacts.Count -ne 1) {
         throw 'The exact source run must contain exactly one SHA-scoped private candidate artifact.'
@@ -187,7 +191,8 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
         [string]$artifact.workflow_run.head_sha -cne $Sha -or
         [string]$artifact.workflow_run.head_branch -cne 'main' -or
         ($artifact.workflow_run.PSObject.Properties.Name -contains 'run_attempt' -and
-            ([string]$artifact.workflow_run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}) {
+            ([string]$artifact.workflow_run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}\z' -or
+                [int]$artifact.workflow_run.run_attempt -ne [int]$run.run_attempt)) {
         throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run, attempt and SHA.'
     }
 
