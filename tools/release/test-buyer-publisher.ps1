@@ -53,7 +53,7 @@ function New-Fixture([string]$Root) {
     $keyringFingerprint = [string](($keyInfo | Where-Object { $_ -like 'Fingerprint=*' }) -replace '^Fingerprint=', '')
     $env:HEAT3_UPDATE_PUBLIC_KEYRING = $keyring
     $manifestPath = Join-Path $buyer 'update-manifest-v1.json'
-    & $signer sign --msi $msiPath --manifest $manifestPath --product-id $productId --version $version `
+    & $signer sign --msi $msiPath --manifest $manifestPath --product-id $productId --version $version --repository $buyerRepository `
         --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
         --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the synthetic buyer update manifest.' }
@@ -154,7 +154,7 @@ function New-Fixture([string]$Root) {
     [IO.File]::WriteAllText($indexPath, (($index | ConvertTo-Json -Depth 10) + "`n"), [Text.UTF8Encoding]::new($false))
     $signaturePath = Join-Path $archive 'archive-index.sig.json'
     & $signer sign-archive-index --index $indexPath --signature $signaturePath --product-id $productId `
-        --version $version --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
+        --version $version --repository $buyerRepository --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
         --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not sign the synthetic private archive index.' }
     return [pscustomobject]@{
