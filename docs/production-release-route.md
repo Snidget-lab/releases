@@ -118,6 +118,10 @@ fixture runs locally on Windows and is included in the Blacksmith Windows
 tooling job. It uses synthetic bytes and does not sign executables or MSI
 files, create a signed update manifest or provenance, or produce an archive
 accepted by the private-archive preparer. Those production steps remain gated.
+Exact draft PR run [48207834420](https://github.com/Snidget-lab/releases/actions/runs/48207834420)
+passed on coordinator commit `9566705bacde6ccfecea6244355b53c40d088916`,
+including the Rust signer checks, private archive fixtures, and WiX package
+content inspection.
 
 Archive-index schema 3 now records the source run attempt, source artifact ID,
 and GitHub artifact digest alongside the source commit and run ID. It also
