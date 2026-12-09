@@ -68,8 +68,8 @@ function Resolve-RegularFile([string]$Path, [string]$Role) {
 }
 
 function Test-PathContains([string]$Parent, [string]$Child) {
-    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd('\', '/')
-    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd('\', '/')
+    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd([char[]]@([char]92, [char]47))
+    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd([char[]]@([char]92, [char]47))
     return $childPath.Equals($parentPath, [StringComparison]::OrdinalIgnoreCase) -or
         $childPath.StartsWith($parentPath + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
 }
@@ -360,7 +360,7 @@ foreach ($app in @('buyer', 'seller')) {
 }
 
 $candidatePath = [IO.Path]::GetFullPath($CandidateDirectory)
-$outputPath = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
+$outputPath = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd([char[]]@([char]92, [char]47))
 if ((Test-PathContains $candidatePath $outputPath) -or (Test-PathContains $outputPath $candidatePath)) {
     throw 'Candidate and package output directories must be separate, non-overlapping paths.'
 }
@@ -379,7 +379,7 @@ if ($candidate.CandidateIndexSha256 -cne $ExpectedCandidateIndexSha256 -or
     throw 'Downloaded candidate index or Product ID differs from the post-approval preflight output.'
 }
 
-$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([char[]]@([char]92, [char]47)) + [IO.Path]::DirectorySeparatorChar
 $tempPrefix = 'heat3-private-composer-build-'
 $workRoot = [IO.Path]::GetFullPath((Join-Path $tempRoot ($tempPrefix + [guid]::NewGuid().ToString('N'))))
 if (-not $workRoot.StartsWith($tempRoot + $tempPrefix, [StringComparison]::OrdinalIgnoreCase) -or
@@ -545,8 +545,8 @@ function Resolve-RegularFile([string]$Path, [string]$Role) {
 }
 
 function Test-PathContains([string]$Parent, [string]$Child) {
-    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd('\', '/')
-    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd('\', '/')
+    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd([char[]]@([char]92, [char]47))
+    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd([char[]]@([char]92, [char]47))
     return $childPath.Equals($parentPath, [StringComparison]::OrdinalIgnoreCase) -or
         $childPath.StartsWith($parentPath + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
 }
@@ -837,7 +837,7 @@ foreach ($app in @('buyer', 'seller')) {
 }
 
 $candidatePath = [IO.Path]::GetFullPath($CandidateDirectory)
-$outputPath = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
+$outputPath = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd([char[]]@([char]92, [char]47))
 if ((Test-PathContains $candidatePath $outputPath) -or (Test-PathContains $outputPath $candidatePath)) {
     throw 'Candidate and package output directories must be separate, non-overlapping paths.'
 }
@@ -856,7 +856,7 @@ if ($candidate.CandidateIndexSha256 -cne $ExpectedCandidateIndexSha256 -or
     throw 'Downloaded candidate index or Product ID differs from the post-approval preflight output.'
 }
 
-$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([char[]]@([char]92, [char]47)) + [IO.Path]::DirectorySeparatorChar
 $tempPrefix = 'heat3-private-composer-build-'
 $workRoot = [IO.Path]::GetFullPath((Join-Path $tempRoot ($tempPrefix + [guid]::NewGuid().ToString('N'))))
 if (-not $workRoot.StartsWith($tempRoot + $tempPrefix, [StringComparison]::OrdinalIgnoreCase) -or
