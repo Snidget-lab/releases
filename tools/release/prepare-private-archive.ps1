@@ -28,12 +28,12 @@ if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100}([string]$Pat
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "$Role staging path must be a real directory, not a file or link."
     }
-    return [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path).TrimEnd('\', '/')
+    return [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path).TrimEnd([char[]]@([char]92, [char]47))
 }
 
 function Test-PathContains([string]$Parent, [string]$Child) {
-    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd('\', '/')
-    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd('\', '/')
+    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd([char[]]@([char]92, [char]47))
+    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd([char[]]@([char]92, [char]47))
     return $childPath.Equals($parentPath, [StringComparison]::OrdinalIgnoreCase) -or
         $childPath.StartsWith($parentPath + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
 }
@@ -209,7 +209,7 @@ if ($LicenseKeyringFingerprint -cnotmatch '^sha256:[0-9a-f]{64}$' -or
 
 $buyerRoot = Resolve-ReleaseDirectory -Path $BuyerDirectory -Role 'Buyer'
 $sellerRoot = Resolve-ReleaseDirectory -Path $SellerDirectory -Role 'Seller'
-$outputPath = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
+$outputPath = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd([char[]]@([char]92, [char]47))
 if ((Test-PathContains $buyerRoot $sellerRoot) -or (Test-PathContains $sellerRoot $buyerRoot) -or
     (Test-PathContains $buyerRoot $outputPath) -or (Test-PathContains $outputPath $buyerRoot) -or
     (Test-PathContains $sellerRoot $outputPath) -or (Test-PathContains $outputPath $sellerRoot)) {
@@ -308,12 +308,12 @@ function Resolve-ReleaseDirectory([string]$Path, [string]$Role) {
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "$Role staging path must be a real directory, not a file or link."
     }
-    return [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path).TrimEnd('\', '/')
+    return [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path).TrimEnd([char[]]@([char]92, [char]47))
 }
 
 function Test-PathContains([string]$Parent, [string]$Child) {
-    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd('\', '/')
-    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd('\', '/')
+    $parentPath = [IO.Path]::GetFullPath($Parent).TrimEnd([char[]]@([char]92, [char]47))
+    $childPath = [IO.Path]::GetFullPath($Child).TrimEnd([char[]]@([char]92, [char]47))
     return $childPath.Equals($parentPath, [StringComparison]::OrdinalIgnoreCase) -or
         $childPath.StartsWith($parentPath + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
 }
@@ -489,7 +489,7 @@ if ($LicenseKeyringFingerprint -cnotmatch '^sha256:[0-9a-f]{64}$' -or
 
 $buyerRoot = Resolve-ReleaseDirectory -Path $BuyerDirectory -Role 'Buyer'
 $sellerRoot = Resolve-ReleaseDirectory -Path $SellerDirectory -Role 'Seller'
-$outputPath = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
+$outputPath = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd([char[]]@([char]92, [char]47))
 if ((Test-PathContains $buyerRoot $sellerRoot) -or (Test-PathContains $sellerRoot $buyerRoot) -or
     (Test-PathContains $buyerRoot $outputPath) -or (Test-PathContains $outputPath $buyerRoot) -or
     (Test-PathContains $sellerRoot $outputPath) -or (Test-PathContains $outputPath $sellerRoot)) {
