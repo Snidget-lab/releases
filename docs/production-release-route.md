@@ -1,17 +1,88 @@
 # HEAT3 production release route
 
+> **Current no-Team production policy — 2026-12-09**
+>
+> This section supersedes earlier assumptions below wherever they conflict.
+> GitHub Team is not a prerequisite, and neither source nor private archive
+> repository will be made public.
+>
+> - `Snidget-lab/releases` is the public **coordinator only**. It must never
+>   receive buyer packages or buyer tags.
+> - `Snidget-lab/private-releases` is private staging storage. Its `main`
+>   is unprotected on the current plan; it is not the root of trust.
+> - `Snidget-lab/heat-toolkit` remains private. Its `main` is also
+>   unprotected on the current plan. The coordinator enforces a separate,
+>   fail-closed **source release-admission policy**. This is a compensating
+>   control, not equivalent to native branch protection.
+> - A separate public buyer-only feed must be explicitly approved and
+>   configured through `HEAT3_BUYER_FEED_REPOSITORY` and
+>   `HEAT3_BUYER_FEED_URL`. No repository is created automatically. The
+>   source installer metadata, signed archive index, signer and publisher
+>   must all bind to that exact destination. Until then, signing and
+>   publication preflight fails closed.
+> - The buyer feed must have only the `main` branch and the root files
+>   `README.md`, `LICENSE` and `SECURITY.md`. It must contain no source,
+>   workflow, seller or coordinator tooling.
+>
+> ### Source release-admission gate
+>
+> For each candidate, the coordinator independently verifies that the exact
+> 40-character SHA is the current private source `main` HEAD at initial
+> preflight, immediately before signing, and immediately before publication.
+> GitHub must associate that SHA with a merged PR targeting `main`. That PR
+> must have a fresh, non-dismissed `APPROVED` review for its latest head
+> commit; the reviewer must be independent of the PR author, source commit
+> author/committer, merge actor and workflow initiator. Missing or inconclusive
+> identity, review or timestamp evidence rejects the candidate.
+>
+> The exact SHA must have the canonical source push workflow on `main`
+> completed successfully, all six required source jobs green, and
+> `release-candidate-build` green. Source signing and buyer publishing jobs
+> must remain skipped. The candidate artifact ID, name, SHA-256 digest,
+> workflow run ID, attempt and source SHA must match the exact verified run.
+> A direct push without a merged PR is ineligible.
+>
+> The coordinator's own `main` remains natively protected. Its ruleset must
+> require PR review and the strict required status check
+> `Test coordinator release tooling on Windows`. The
+> `production-sign` and `production-publish` environments each list at
+> least two eligible reviewer identities, require one independent approval
+> per deployment, prevent self-review, disable administrator bypass and
+> restrict deployments to `main`. The source-read App needs
+> `actions:read`, `contents:read` and `pull-requests:read`.
+>
+> Archive index schema 4 binds the buyer repository and canonical release
+> URL. The private archive remains private staging: every downloaded bundle
+> is checked against the signed index and SHA-256 digests; upload is followed
+> by exact asset read-back; the full remote archive inventory is rechecked
+> immediately before buyer publication. The publisher downloads only the
+> buyer bundle, never seller bytes, and writes only to the configured buyer
+> feed. The private archive and source `main` protection flags are not
+> prerequisites.
+>
+> **Current operational blockers:** the owner-approved buyer feed repository
+> and URL; a second independent reviewer identity; the coordinator main
+> required-status-check configuration; source-read App PR-read permission and
+> its environment-scoped credentials in `source-read`, `production-sign`
+> and `production-publish`; and production trust/signing inputs. These are
+> configuration gates, not reasons to purchase GitHub Team. No production
+> signing or publication has occurred.
+>
+> ---
+
 ## Selected boundary
 
 The owner selected a public buyer coordinator and a separate private seller
 archive.
 
-- Public coordinator: `Snidget-lab/releases`. Public stable releases contain
-  only buyer files for the exact Product ID and product-scoped tag.
-- Private archive: `Snidget-lab/private-releases`. The seller package and
-  private staging copies remain here. Seller files must never be attached to a
-  public release or a public Actions artifact.
-- Source: `Snidget-lab/heat-toolkit` remains private. Release inputs must be
-  tied to an exact reviewed source commit and successful required CI.
+- Public coordinator: `Snidget-lab/releases`. It contains coordinator tooling and
+  release-control workflows only; it is not a buyer download feed.
+- Private archive: `Snidget-lab/private-releases`. It is private staging storage;
+  its unprotected `main` is not a root of trust. Seller files must never be
+  attached to a public release or a public Actions artifact.
+- Source: `Snidget-lab/heat-toolkit` remains private. Release inputs must pass the coordinator's exact-SHA, merged-PR, fresh
+  independent-review and exact-CI release-admission gate; source branch
+  protection is unavailable on the current plan.
 - Windows release runner: Blacksmith Windows, as selected by the owner.
 - Approval: the signing and buyer-publication transitions use separate
   protected environments. Both require at least two distinct configured
@@ -23,9 +94,10 @@ archive.
 
 ## Intended job boundaries
 
-1. The public coordinator's read-only preflight verifies the canonical repository,
-   protected branch, environment rules, exact source commit, required CI, and
-   source visibility. It does not build, sign, or publish. Its source-read App
+1. The public coordinator's read-only preflight verifies the canonical coordinator
+   ruleset, required status check, protected environments, exact source commit,
+   merged-PR review evidence, exact CI, candidate artifact and separate buyer
+   feed binding. It does not require source branch protection. It does not build, sign, or publish. Its source-read App
    private key is environment-scoped: preflight uses `source-read`, while the
    post-approval recheck uses `production-sign`; it is never a repository or
    caller-passed reusable-workflow secret.
@@ -55,7 +127,8 @@ archive.
 5. A separate job waits for `production-publish` approval, reads only the
    buyer bundle and signed index from the private archive, verifies their
    identities and digests, then publishes only the exact product-scoped buyer
-   assets to `Snidget-lab/releases` using a destination-scoped write token.
+   assets to the separately configured buyer-only repository using a destination-scoped
+   write token. `Snidget-lab/releases` is never the buyer destination.
 
 Missing checks, approvals, trust inputs, artifacts, unexpected files, or
 mismatched identities stop the run before publication. No job creates a public
@@ -70,7 +143,8 @@ contained in private `main`, with an exact successful push run of
 `release-candidate-build` to succeed, and the source signer and publisher jobs
 to remain skipped. It requires exactly one non-expired SHA-named candidate
 artifact attached to that same run and verifies the artifact's GitHub digest.
-The source-read-only App token is limited to `actions:read` and `contents:read`;
+The source-read-only App token is limited to `actions:read`, `contents:read`
+and `pull-requests:read`;
 the coordinator downloads by artifact ID, repository, and source run ID before
 any production environment approval. The `source-read` environment is limited
 to branch `main`, has administrator bypass disabled, and requires no approval.
@@ -147,7 +221,7 @@ No production key was used. These fixtures do not establish Windows
 trusted-publisher reputation; owner-approved production certificate pins and
 the remaining source, reviewer, and environment gates are still required.
 
-Archive-index schema 3 now records the source run attempt, source artifact ID,
+Archive-index schema 4 now records the source run attempt, source artifact ID,
 and GitHub artifact digest alongside the source commit and run ID. It also
 records the coordinator commit and source candidate-index digest. Coordinator
 provenance identifies a verified source candidate artifact; it does not claim
@@ -191,9 +265,9 @@ Keygen CE checks were skipped. This green PR run is not a protected-main run:
 the candidate builder, source signer, and publisher were skipped, and no
 eligible candidate artifact exists. The eligibility gate rejects current
 `main` and the unmerged candidate.
-The archive currently has Actions disabled. The coordinator must use a
-repository-scoped credential for private archive access; it must not enable an
-archive workflow or grant the archive token access to unrelated repositories.
+The archive currently has Actions disabled. The coordinator uses a repository-scoped credential for private archive
+access; it must not enable an archive workflow or grant the archive token
+access to unrelated repositories.
 
 ## Private staging bundle contract
 
@@ -218,7 +292,7 @@ license/update/artifact key fingerprints, and matching per-file digest and
 size records.
 Directory traversal, nested entries, reparse points, unexpected files,
 cross-profile content, and checksum mismatches fail closed. Archive-index
-schema 3 records both bundle digests and the exact source/product/version/run
+schema 4 records both bundle digests and the exact buyer repository/release URL and the exact source/product/version/run
 identity, including the source run attempt, source artifact ID, GitHub artifact
 digest, coordinator SHA, and candidate-index digest. Its schema-7 provenance
 binds the same values to each buyer or seller package. The private uploader
@@ -244,7 +318,7 @@ mocked fixtures pass, but its credentialed run has not been dispatched.
 The source-ref and private-candidate-builder changes were introduced by commit
 `7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0` in source draft
 [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), currently at
-head `536d4153ed637aa1189339218e3ec65671523de6`. The provenance writer accepts
+head `feb556a165dd2d33c510069857356a96014dc172`. The provenance writer accepts
 an exact source SHA/ref, and the buyer publisher accepts either
 `refs/heads/main` or the matching legacy version tag. Fixture checks cover both
 refs and reject an unprotected branch; the update-proxy environment test now
@@ -266,9 +340,10 @@ coordinator-owned signer builds, buyer/seller composition, private archive
 preparation, local archive validation, and an archive-scoped write token for the
 fixed private destination. Neither workflow has been run against a real
 candidate; the coordinator PR remains draft. There is no public repository
-write, public release, or public tag step in this workflow. The source draft contains a gated secret-free candidate builder,
-but the builder is not merged, enabled, or proven by an exact-main run, so no
-eligible source artifact exists yet.
+write, public release, or public tag step in this workflow. The source draft contains a gated secret-free candidate builder and a Windows
+compile-only production-profile fixture check. The latest source PR head is
+`feb556a165dd2d33c510069857356a96014dc172`; it is not merged, and the new
+exact-head CI is still pending, so no eligible source artifact exists yet.
 
 Live settings read-back confirms that the public repository has the main and
 product-tag rulesets, a `source-read` environment limited to `main` with
@@ -305,10 +380,9 @@ environment variable; the crate has no GitHub client or publication behavior.
 Its isolated Windows CI checks format, Clippy, tests, and CLI help, without
 production credentials.
 
-The buyer repository is named `releases`, so the buyer's GitHub URL path has
-two consecutive `releases` segments. Both signer and client policy must pin
-`github.com|/Snidget-lab/releases/releases/`; the shorter
-`github.com|/Snidget-lab/releases/` rule is rejected by the source verifier.
+The buyer repository is configured separately from the coordinator. The signer
+and client policy derive the allowed URL rule from the exact approved buyer
+repository; no fixed coordinator URL is accepted.
 A synthetic manifest signed by the coordinator crate was accepted by the
 source manifest signer and its runtime verifier from source SHA
 `be538b81f8a8c18dc664cc9d43dd53c3a2266fff`. This used only a temporary random
@@ -393,7 +467,8 @@ buyer/seller Authenticode PFX and passwords, `HEAT3_SOURCE_READ_APP_PRIVATE_KEY`
 and `HEAT3_PRIVATE_ARCHIVE_APP_PRIVATE_KEY`. The source-read App ID/key must
 also be configured in `source-read` for preflight. The source App remains
 read-only and scoped to `heat-toolkit`; the archive App is scoped only to
-`private-releases` and its token is created after local archive validation. No
+`private-releases` and its token is created after local archive validation;
+the buyer-feed App is scoped only to the approved buyer repository. No
 production trust values, signing secrets, or App credentials were read,
 created, or used in the fixture checks.
 
@@ -435,7 +510,7 @@ separately required in `production-sign` for the archive write token. The
 coordinator checks the exact source-artifact lineage, buyer bundle inventory
 and hashes, update-manifest signature over the MSI, whole-file integrity, and
 pinned buyer Authenticode before creating a separate write token scoped to the
-public `releases` repository.
+configured buyer-only repository.
 
 The public tag is `<ProductId>-vX.Y.Z`; no generic `/releases/latest` URL is
 used, and both draft creation and final publication set `make_latest: false`.
