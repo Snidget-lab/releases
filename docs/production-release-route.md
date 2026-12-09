@@ -72,7 +72,7 @@
 
 ## Selected boundary
 
-The owner selected a public buyer coordinator and a separate private seller
+The owner selected a public release coordinator and a separate private seller
 archive.
 
 - Public coordinator: `Snidget-lab/releases`. It contains coordinator tooling and
