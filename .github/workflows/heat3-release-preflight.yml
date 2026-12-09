@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Full lowercase commit SHA from the private protected main branch
+        description: Full lowercase commit SHA from the private main branch; source admission is enforced by the coordinator
         required: true
         type: string
   workflow_call:
     inputs:
       source_sha:
-        description: Full lowercase commit SHA from the private protected main branch
+        description: Full lowercase commit SHA from the private main branch; source admission is enforced by the coordinator
         required: true
         type: string
     outputs:
@@ -21,7 +21,7 @@ on:
         description: Exact eligible private source commit
         value: ${{ jobs.read-only-preflight.outputs.source_sha }}
       source_run_id:
-        description: Exact successful protected-main source workflow run
+        description: Exact successful source-main workflow run
         value: ${{ jobs.read-only-preflight.outputs.source_run_id }}
       source_run_attempt:
         description: Exact attempt of the successful source workflow run
@@ -88,7 +88,7 @@ jobs:
             throw 'Dispatch this preflight only from Snidget-lab/releases.'
           }
           if ($env:GITHUB_REF -cne 'refs/heads/main') {
-            throw 'Dispatch this preflight only from the protected main branch.'
+            throw 'Dispatch this preflight only from the main branch.'
           }
           if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$') {
             throw 'Provide one full lowercase source commit SHA.'
@@ -103,6 +103,8 @@ jobs:
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
         run: |
           & .\tools\release\assert-production-environments.ps1
 
@@ -116,6 +118,7 @@ jobs:
           repositories: heat-toolkit
           permission-actions: read
           permission-contents: read
+          permission-pull-requests: read
 
       - name: Require exact source CI eligibility and identify its artifact
         id: source
@@ -123,6 +126,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.source-token.outputs.token }}
           SOURCE_SHA: ${{ inputs.source_sha }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
         run: |
           $eligible = & .\tools\release\assert-source-eligibility.ps1 -SourceSha $env:SOURCE_SHA
           if (-not $eligible.SourceRunId -or -not $eligible.SourceRunAttempt -or -not $eligible.ArtifactId) {
