@@ -20,6 +20,8 @@ $buyerArtifactKeyFingerprint = 'b' * 64
 $sellerArtifactKeyFingerprint = 'c' * 64
 $updateKeyringFingerprint = ''
 $updateManifestKeyId = 'heat3-update-1'
+$buyerRepository = 'Snidget-lab/heat3-buyer-fixture'
+$buyerReleaseUrl = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
 $updatePublicKeyring = ''
 $updateManifestSigner = Join-Path $PSScriptRoot 'heat3-update-manifest\target\debug\heat3-update-manifest.exe'
 $originalFixtureUpdateSeed = [Environment]::GetEnvironmentVariable('HEAT3_FIXTURE_UPDATE_SEED', 'Process')
@@ -130,7 +132,7 @@ function Invoke-Prepare([object]$Fixture, [string]$Output, [string]$Sha = $sourc
         -CoordinatorSha $RequestedCoordinatorSha -CandidateIndexSha256 $RequestedCandidateIndexSha256 `
         -LicenseKeyringFingerprint $licenseKeyringFingerprint -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint `
         -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint -UpdateKeyringFingerprint $updateKeyringFingerprint `
-        -UpdateManifestKeyId $updateManifestKeyId -SourceRef $Ref
+        -UpdateManifestKeyId $updateManifestKeyId -BuyerRepository $buyerRepository -BuyerReleaseUrl $buyerReleaseUrl -SourceRef $Ref
     $indexPath = Join-Path $Output 'archive-index.json'
     if (Test-Path -LiteralPath $indexPath -PathType Leaf) {
         & $updateManifestSigner sign-archive-index `
@@ -284,7 +286,7 @@ $archiveHttpMock = {
 function Invoke-MockedArchivePublish([string]$ArchiveDirectory) {
     & $publish -ArchiveDirectory $ArchiveDirectory -LicenseKeyringFingerprint $licenseKeyringFingerprint `
         -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
-        -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId | Out-Null
+        -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -BuyerRepository $buyerRepository -BuyerReleaseUrl $buyerReleaseUrl | Out-Null
 }
 
 function Test-ArchiveIndexRejected([string]$Name, [scriptblock]$Mutation, [string]$ArchiveDirectory) {
@@ -298,7 +300,7 @@ function Test-ArchiveIndexRejected([string]$Name, [scriptblock]$Mutation, [strin
     try {
         & $publish -ArchiveDirectory $caseDirectory -LicenseKeyringFingerprint $licenseKeyringFingerprint `
             -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
-            -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId `
+            -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -BuyerRepository $buyerRepository -BuyerReleaseUrl $buyerReleaseUrl `
             -LocalValidationOnly | Out-Null
     } catch { $rejected = $true }
     if (-not $rejected) { throw "Expected private archive validator to reject '$Name'." }
@@ -321,7 +323,7 @@ try {
     Invoke-Prepare -Fixture $valid -Output (Join-Path $valid.Root 'out') | Out-Null
     $output = Join-Path $valid.Root 'out'
     $index = Get-Content -LiteralPath (Join-Path $output 'archive-index.json') -Raw | ConvertFrom-Json
-    if ($index.schema_version -ne 3 -or $index.source_commit -cne $sourceSha -or
+    if ($index.schema_version -ne 4 -or $index.source_commit -cne $sourceSha -or
         $index.source_ref -cne 'refs/heads/main' -or $index.product_id -cne $productId -or
         $index.version -cne $packageVersion -or $index.seller_version -cne $sellerPackageVersion -or
         $index.source_run_id -cne $runId -or $index.source_run_attempt -cne $sourceRunAttempt -or
@@ -329,6 +331,8 @@ try {
         $index.source_artifact_digest -cne $sourceArtifactDigest -or
         $index.coordinator_repository -cne 'Snidget-lab/releases' -or
         $index.coordinator_commit -cne $coordinatorSha -or
+        $index.buyer_repository -cne $buyerRepository -or
+        $index.buyer_release_url -cne $buyerReleaseUrl -or
         $index.candidate_index_sha256 -cne $candidateIndexSha256 -or $index.bundles.Count -ne 2 -or
         $index.license_keyring_fingerprint -cne $licenseKeyringFingerprint -or
         $index.buyer_artifact_key_fingerprint -cne $buyerArtifactKeyFingerprint -or
@@ -377,6 +381,8 @@ try {
     Test-ArchiveIndexRejected 'malformed source artifact ID' { param($x) $x.source_artifact_id = '0' } $output
     Test-ArchiveIndexRejected 'malformed source artifact digest' { param($x) $x.source_artifact_digest = 'sha256:abc' } $output
     Test-ArchiveIndexRejected 'malformed coordinator commit' { param($x) $x.coordinator_commit = 'unknown' } $output
+    Test-ArchiveIndexRejected 'buyer feed repository changed' { param($x) $x.buyer_repository = 'Snidget-lab/releases' } $output
+    Test-ArchiveIndexRejected 'buyer feed URL changed' { param($x) $x.buyer_release_url = 'https://github.com/Snidget-lab/releases/releases/' } $output
     Test-ArchiveIndexRejected 'malformed candidate index digest' { param($x) $x.candidate_index_sha256 = 'abc' } $output
     Write-Output 'ACCEPTED separate buyer and seller bundles with exact source-bound index'
 
