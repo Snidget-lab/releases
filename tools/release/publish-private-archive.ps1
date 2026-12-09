@@ -293,14 +293,18 @@ function Invoke-ArchiveApi([string]$Method, [string]$Path, [object]$Body, [int[]
     return [pscustomobject]@{ Status = $status; Data = $data }
 }
 
-function Assert-PrivateArchiveRepository([object]$State) {
+function Assert-PrivateArchiveRepository([object]$State, [object]$BranchState) {
     if ($State.full_name -cne 'Snidget-lab/private-releases' -or $State.private -ne $true -or
         $State.archived -eq $true -or $State.default_branch -cne 'main') {
         throw 'Private archive destination is unavailable or does not meet its protected repository contract.'
     }
+    if ($BranchState.name -cne 'main' -or $BranchState.protected -ne $true) {
+        throw 'Private archive main must be protected by active branch protection or rulesets.'
+    }
 }
 $repositoryState = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository" -Body $null -ExpectedStatus @(200)).Data
-Assert-PrivateArchiveRepository -State $repositoryState
+$branchState = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository/branches/main" -Body $null -ExpectedStatus @(200)).Data
+Assert-PrivateArchiveRepository -State $repositoryState -BranchState $branchState
 $tag = [string]$archive.Index.archive_release_tag
 $tagPath = [uri]::EscapeDataString($tag)
 $lookup = Invoke-ArchiveApi -Method GET -Path "repos/$Repository/releases/tags/$tagPath" -Body $null -ExpectedStatus @(200, 404)
@@ -370,7 +374,8 @@ if ($verified.tag_name -cne $tag -or $verified.target_commitish -cne 'main' -or
     throw 'Private archive draft changed identity or publication state during upload.'
 }
 $verifiedRepository = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository" -Body $null -ExpectedStatus @(200)).Data
-Assert-PrivateArchiveRepository -State $verifiedRepository
+$verifiedBranch = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository/branches/main" -Body $null -ExpectedStatus @(200)).Data
+Assert-PrivateArchiveRepository -State $verifiedRepository -BranchState $verifiedBranch
 $finalAssets = @($verified.assets)
 if ($finalAssets.Count -ne $archive.Assets.Count) { throw 'Private archive remote asset inventory is incomplete or polluted.' }
 foreach ($expected in $archive.Assets) {
