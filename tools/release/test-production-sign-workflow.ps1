@@ -125,4 +125,17 @@ try {
     }
 }
 
-Write-Output 'Production signing workflow contract tests: PASS (approval order, source binding, credential scope, private archive write, and temp cleanup).'
+if ($workflow -match 'https://github.com/Snidget-lab/releases/releases/' -or
+    $workflow -notmatch 'HEAT3_BUYER_FEED_REPOSITORY' -or
+    $workflow -notmatch 'HEAT3_BUYER_FEED_URL' -or
+    $workflow -notmatch 'permission-pull-requests: read' -or
+    $workflow -notmatch '-BuyerRepository "Snidget-lab/\$env:HEAT3_BUYER_FEED_REPOSITORY"' -or
+    $workflow -notmatch '-BuyerReleaseUrl \$env:HEAT3_BUYER_FEED_URL' -or
+    $workflow -notmatch '\$allowedUrlRules = "github.com\|/\$buyerRepository/releases/"' -or
+    $preflightWorkflow -notmatch 'permission-pull-requests: read' -or
+    $preflightWorkflow -notmatch 'HEAT3_BUYER_FEED_REPOSITORY' -or
+    $preflightWorkflow -notmatch 'HEAT3_BUYER_FEED_URL') {
+    throw 'Source admission and signed archive composition must bind a separate buyer feed and read fresh PR review evidence.'
+}
+
+Write-Output 'Production signing workflow contract tests: PASS (approval order, source binding, buyer-feed binding, credential scope, private archive write, and temp cleanup).'
