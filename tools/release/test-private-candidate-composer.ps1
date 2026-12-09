@@ -214,6 +214,8 @@ Add-Type -Path $Source -CompilerParameters $parameters
         UpdatePublicKeyring = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING
         UpdateKeyringFingerprint = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT
         UpdatePrimaryKeyId = $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID
+        BuyerRepository = 'Snidget-lab/heat3-buyer-fixture'
+        BuyerReleaseUrl = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
         ArchiveDate = '20261209'
         WixRoot = $WixRoot
         ArtifactSignerPath = $artifactSigner
@@ -263,6 +265,8 @@ Add-Type -Path $Source -CompilerParameters $parameters
         SellerArtifactKeyFingerprint = $credentials.HEAT3_SELLER_ARTIFACT_FINGERPRINT
         UpdateKeyringFingerprint = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT
         UpdateManifestKeyId = $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID
+        BuyerRepository = 'Snidget-lab/heat3-buyer-fixture'
+        BuyerReleaseUrl = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
     }
     $privateArchiveRejectedFixture = $false
     try { & (Join-Path $releaseRoot 'prepare-private-archive.ps1') @archiveArguments | Out-Null }
