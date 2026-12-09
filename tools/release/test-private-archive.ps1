@@ -363,7 +363,7 @@ try {
     } finally { $sellerBundle.Dispose() }
     & $publish -ArchiveDirectory $output -LicenseKeyringFingerprint $licenseKeyringFingerprint `
         -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
-        -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -LocalValidationOnly | Out-Null
+        -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -BuyerRepository $buyerRepository -BuyerReleaseUrl $buyerReleaseUrl -LocalValidationOnly | Out-Null
     Write-Output 'ACCEPTED archive upload preflight without network access'
 
     $tamperedOutput = Join-Path $valid.Root 'tampered-output'
@@ -374,7 +374,7 @@ try {
     try {
         & $publish -ArchiveDirectory $tamperedOutput -LicenseKeyringFingerprint $licenseKeyringFingerprint `
             -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
-            -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -LocalValidationOnly | Out-Null
+            -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -BuyerRepository $buyerRepository -BuyerReleaseUrl $buyerReleaseUrl -LocalValidationOnly | Out-Null
     } catch { $tamperedRejected = $true }
     if (-not $tamperedRejected) { throw 'Expected private archive upload preflight to reject modified bundle bytes.' }
     Write-Output 'REJECTED as expected: modified archive bundle bytes'
