@@ -140,6 +140,7 @@ function Invoke-Prepare([object]$Fixture, [string]$Output, [string]$Sha = $sourc
             --signature (Join-Path $Output 'archive-index.sig.json') `
             --product-id $Product `
             --version $RequestedVersion `
+            --repository $buyerRepository `
             --keyring $updatePublicKeyring `
             --keyring-fingerprint $updateKeyringFingerprint `
             --primary-key-id $updateManifestKeyId `
