@@ -385,8 +385,12 @@ created, or used in the fixture checks.
 
 Local synthetic checks cover the workflow's step order, secret injection scope,
 archive-token scope, UTC retry-date behavior, and cleanup restricted to
-run-owned `_temp` children. Exact-head Blacksmith CI must pass before this
-draft change is treated as validated. The workflow has not been dispatched. A
-release-eligible source `main` artifact, owner-approved trust values,
-configured App credentials, and the independent reviewer gate remain required;
-public publication stays a separate later approval.
+run-owned `_temp` children. Exact-head Blacksmith Windows run
+[48229157740](https://github.com/Snidget-lab/releases/actions/runs/48229157740)
+passed on coordinator commit `3a06983b8e1c6cdcce2e0bb6687f48702193ad9a`;
+all Rust, source-eligibility, protected-environment, workflow-contract,
+private-archive, MSI/ZIP, Authenticode, and composer fixture steps succeeded.
+The workflow has not been dispatched. A release-eligible source `main`
+artifact, owner-approved trust values, configured App credentials, and the
+independent reviewer gate remain required; public publication stays a
+separate later approval.
