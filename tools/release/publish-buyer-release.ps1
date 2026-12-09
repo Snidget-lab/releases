@@ -444,7 +444,7 @@ function Prepare-PrivateArchive([string]$StageRoot) {
     $repo = (Invoke-GitHubJson GET 'repos/Snidget-lab/private-releases' $null $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN @(200)).Data
     if ($repo.full_name -cne $script:ArchiveRepository -or $repo.private -ne $true -or
         $repo.archived -eq $true -or $repo.default_branch -cne 'main') {
-        throw 'Private archive repository does not meet its protected repository contract.'
+        throw 'Private archive repository does not meet its private staging repository contract.'
     }
     $release = (Invoke-GitHubJson GET "repos/$($script:ArchiveRepository)/releases/$PrivateArchiveReleaseId" $null `
         $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN @(200)).Data
