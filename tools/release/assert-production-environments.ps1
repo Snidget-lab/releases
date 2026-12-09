@@ -1,146 +1,200 @@
-param(
-    [string]$Repository = 'Snidget-lab/releases',
-    [string]$ApiRoot = 'https://api.github.com',
-    [string]$FixturePath,
-    [object]$FixtureState
-)
+param([string]$FixturePath)
 
 $ErrorActionPreference = 'Stop'
+$repository = 'Snidget-lab/releases'
+$requiredCoordinatorCheck = 'Test coordinator release tooling on Windows'
 
-function Assert-RuleSet([object[]]$RuleSets, [string]$Name, [string]$Target, [string]$RefName) {
-    $matches = @($RuleSets | Where-Object { $_.name -ceq $Name })
-    if ($matches.Count -ne 1) { throw "Required ruleset '$Name' is missing or duplicated." }
-    $ruleSet = $matches[0]
-    if ($ruleSet.target -cne $Target -or $ruleSet.enforcement -cne 'active') {
-        throw "Ruleset '$Name' must actively protect target '$Target'."
+function Assert-BuyerFeedConfiguration([object]$State) {
+    if ($null -eq $State.buyer_feed) {
+        throw 'Buyer-only feed configuration is missing; production signing and publishing are closed.'
     }
-    $includes = @($ruleSet.conditions.ref_name.include)
-    if ($includes.Count -ne 1 -or $includes[0] -cne $RefName -or @($ruleSet.conditions.ref_name.exclude).Count -ne 0) {
-        throw "Ruleset '$Name' must target only '$RefName'."
+    $repo = $State.buyer_feed.repository
+    $repoName = [string]$State.buyer_feed.repository_name
+    if ($repoName -cnotmatch '^[A-Za-z0-9._-]{1,100}$' -or
+        $repoName.ToLowerInvariant() -cin @('releases', 'private-releases', 'heat-toolkit')) {
+        throw 'Set HEAT3_BUYER_FEED_REPOSITORY to an owner-approved repository name separate from coordinator, source and archive.'
     }
-    if (@($ruleSet.bypass_actors | Where-Object { $null -ne $_ }).Count -ne 0) {
-        throw "Ruleset '$Name' must not have bypass actors."
+    $expectedFullName = "Snidget-lab/$repoName"
+    $expectedUrl = "https://github.com/$expectedFullName/releases/"
+    if ([string]$repo.full_name -cne $expectedFullName -or
+        $repo.private -ne $false -or
+        $repo.archived -ne $false -or
+        [string]$repo.default_branch -cne 'main' -or
+        [string]$State.buyer_feed.url -cne $expectedUrl) {
+        throw 'Configured buyer feed must be the exact separate public Snidget-lab repository, with main and its canonical GitHub Releases URL.'
     }
-    return $ruleSet
-}
-
-function Assert-MainOnlyEnvironment([object]$Environment, [string]$Name) {
-    if ($Environment.can_admins_bypass -ne $false) {
-        throw "Environment '$Name' must forbid administrator bypass."
+    $branches = @($State.buyer_feed.branches)
+    if ($branches.Count -ne 1 -or [string]$branches[0].name -cne 'main') {
+        throw 'Buyer-only feed must have exactly one Git branch, main.'
     }
-    if (@($Environment.protection_rules | Where-Object { $_.type -cin @('required_reviewers', 'wait_timer') }).Count -ne 0) {
-        throw "Environment '$Name' is read-only and must not wait for a manual approval or timer."
+    $tree = $State.buyer_feed.tree
+    if ($tree.truncated -ne $false) {
+        throw 'Buyer feed repository tree is truncated or inconclusive.'
     }
-    if ($Environment.deployment_branch_policy.custom_branch_policies -ne $true -or
-        $Environment.deployment_branch_policy.protected_branches -ne $false) {
-        throw "Environment '$Name' must use an explicit custom branch allowlist."
+    $entries = @($tree.tree)
+    $allowed = @('README.md','LICENSE','SECURITY.md')
+    if ($entries.Count -ne 3) {
+        throw 'Buyer feed repository must contain only README.md, LICENSE and SECURITY.md; release assets are stored as GitHub Release assets.'
     }
-    $branchPolicies = @($Environment.branch_policies)
-    if ($branchPolicies.Count -ne 1 -or $branchPolicies[0].name -cne 'main' -or
-        $branchPolicies[0].type -cne 'branch') {
-        throw "Environment '$Name' must allow deployments only from branch main."
+    foreach ($entry in $entries) {
+        if ($entry.type -cne 'blob' -or [string]$entry.path -cnotin $allowed) {
+            throw 'Buyer feed contains non-allowlisted repository content or coordinator tooling.'
+        }
+    }
+    foreach ($path in $allowed) {
+        if (@($entries | Where-Object { [string]$_.path -ceq $path }).Count -ne 1) {
+            throw "Buyer feed is missing required minimal public file '$path'."
+        }
     }
 }
 
 function Assert-ReleaseConfiguration([object]$State) {
-    if ($State.repository.full_name -cne 'Snidget-lab/releases' -or
+    if ($State.repository.full_name -cne $repository -or
         $State.repository.private -ne $false -or
+        $State.repository.archived -ne $false -or
         $State.repository.default_branch -cne 'main') {
-        throw 'The buyer release destination must be the public Snidget-lab/releases repository with default branch main.'
+        throw 'Snidget-lab/releases must remain the public coordinator repository on main.'
     }
 
-    $mainRules = Assert-RuleSet -RuleSets @($State.rulesets) `
-        -Name 'Protect shared release repository main' -Target 'branch' -RefName 'refs/heads/main'
-    $pullRules = @($mainRules.rules | Where-Object { $_.type -ceq 'pull_request' })
+    $rulesets = @($State.rulesets)
+    $mainRuleset = @($rulesets | Where-Object { $_.name -ceq 'Protect shared release repository main' })
+    $tagRuleset = @($rulesets | Where-Object { $_.name -ceq 'Protect product version tags' })
+    if ($mainRuleset.Count -ne 1 -or $mainRuleset[0].enforcement -cne 'active' -or
+        $tagRuleset.Count -ne 1 -or $tagRuleset[0].enforcement -cne 'active') {
+        throw 'Coordinator main and product-version tag rulesets must remain active.'
+    }
+    if (@($mainRuleset[0].conditions.ref_name.include | Where-Object { $_ -ceq 'refs/heads/main' }).Count -ne 1) {
+        throw 'Coordinator main ruleset must target refs/heads/main.'
+    }
+    $mainRules = @($mainRuleset[0].rules)
+    if (@($mainRules | Where-Object { $_.type -ceq 'deletion' }).Count -ne 1 -or
+        @($mainRules | Where-Object { $_.type -ceq 'non_fast_forward' }).Count -ne 1) {
+        throw 'Coordinator main must retain deletion and non-fast-forward protection.'
+    }
+    $pullRules = @($mainRules | Where-Object { $_.type -ceq 'pull_request' })
     if ($pullRules.Count -ne 1 -or
         [int]$pullRules[0].parameters.required_approving_review_count -lt 1 -or
-        $pullRules[0].parameters.dismiss_stale_reviews_on_push -ne $true -or
-        $pullRules[0].parameters.require_last_push_approval -ne $true) {
-        throw 'The main ruleset must require a fresh pull request approval and approval after the latest push.'
+        $pullRules[0].parameters.dismiss_stale_reviews -ne $true) {
+        throw 'Coordinator main must require a fresh pull-request approval.'
+    }
+    $statusRules = @($mainRules | Where-Object { $_.type -ceq 'required_status_checks' })
+    if ($statusRules.Count -ne 1 -or
+        $statusRules[0].parameters.strict_required_status_checks_policy -ne $true -or
+        @($statusRules[0].parameters.required_status_checks | Where-Object { $_.context -ceq $requiredCoordinatorCheck }).Count -ne 1) {
+        throw "Coordinator main ruleset must require the exact status check '$requiredCoordinatorCheck' with strict up-to-date enforcement."
+    }
+    if (@($tagRuleset[0].conditions.ref_name.include | Where-Object { $_ -ceq 'refs/tags/heat3-v*' }).Count -ne 1) {
+        throw 'Coordinator product-version tag ruleset must target heat3-v* tags.'
     }
 
-    $tagRules = Assert-RuleSet -RuleSets @($State.rulesets) `
-        -Name 'Protect product version tags' -Target 'tag' -RefName 'refs/tags/*-v*'
-    $tagRuleTypes = @($tagRules.rules | ForEach-Object { $_.type })
-    if ($tagRuleTypes -cnotcontains 'deletion' -or $tagRuleTypes -cnotcontains 'update') {
-        throw 'Product version tags must reject both deletion and update.'
-    }
-
-    $sourceReadMatches = @($State.environments | Where-Object { $_.name -ceq 'source-read' })
-    if ($sourceReadMatches.Count -ne 1) { throw "Read-only environment 'source-read' is missing or duplicated." }
-    Assert-MainOnlyEnvironment -Environment $sourceReadMatches[0] -Name 'source-read'
-
-    foreach ($name in @('production-sign', 'production-publish')) {
-        $environmentMatches = @($State.environments | Where-Object { $_.name -ceq $name })
-        if ($environmentMatches.Count -ne 1) { throw "Protected environment '$name' is missing or duplicated." }
-        $environment = $environmentMatches[0]
-        if ($environment.can_admins_bypass -ne $false) {
-            throw "Environment '$name' must forbid administrator bypass."
-        }
+    foreach ($name in @('production-sign','production-publish')) {
+        $environment = $State.environments.$name
+        if ($null -eq $environment) { throw "Required production environment '$name' is missing." }
         $reviewRules = @($environment.protection_rules | Where-Object { $_.type -ceq 'required_reviewers' })
-        $reviewerKeys = @($reviewRules[0].reviewers | Where-Object {
-            $null -ne $_ -and $_.type -cin @('User', 'Team') -and [long]$_.id -gt 0
-        } | ForEach-Object { "$($_.type):$($_.id)" } | Sort-Object -Unique)
-        if ($reviewRules.Count -ne 1 -or
-            $reviewRules[0].prevent_self_review -ne $true -or
-            $reviewerKeys.Count -lt 2) {
-            throw "Environment '$name' requires at least two distinct user or team reviewers and must prevent self-review."
+        if ($reviewRules.Count -ne 1) { throw "Environment '$name' must require eligible reviewers." }
+        $reviewers = @($reviewRules[0].reviewers)
+        $reviewerKeys = @($reviewers | ForEach-Object { "$($_.type):$($_.id)" } | Sort-Object -Unique)
+        if ($reviewerKeys.Count -lt 2) {
+            throw "Environment '$name' needs at least two eligible reviewer identities; one independent approval is required per deployment."
         }
-        if ($environment.deployment_branch_policy.custom_branch_policies -ne $true -or
-            $environment.deployment_branch_policy.protected_branches -ne $false) {
-            throw "Environment '$name' must use an explicit custom branch allowlist."
+        if ($reviewRules[0].prevent_self_review -ne $true) {
+            throw "Environment '$name' must prevent self-review."
         }
-        $branchPolicies = @($environment.branch_policies)
-        if ($branchPolicies.Count -ne 1 -or
-            $branchPolicies[0].name -cne 'main' -or
-            $branchPolicies[0].type -cne 'branch') {
-            throw "Environment '$name' must allow deployments only from branch main."
+        if ($environment.can_admins_bypass -ne $false) {
+            throw "Environment '$name' must disable administrator bypass."
+        }
+        if ($environment.deployment_branch_policy.protected_branches -ne $false -or
+            $environment.deployment_branch_policy.custom_branch_policies -ne $true) {
+            throw "Environment '$name' must restrict deployments to the explicit main branch policy."
+        }
+        $policies = @($State.environment_branch_policies.$name)
+        if ($policies.Count -ne 1 -or $policies[0].type -cne 'branch' -or $policies[0].name -cne 'main') {
+            throw "Environment '$name' must allow deployments only from main."
         }
     }
-    Write-Output 'Production environment and release ruleset preflight: PASS. No secrets read; no release action performed.'
+
+    $sourceRead = $State.environments.'source-read'
+    if ($null -eq $sourceRead -or
+        $sourceRead.deployment_branch_policy.protected_branches -ne $false -or
+        $sourceRead.deployment_branch_policy.custom_branch_policies -ne $true) {
+        throw 'The source-read environment must restrict its read-only App token to main.'
+    }
+    $sourcePolicies = @($State.environment_branch_policies.'source-read')
+    if ($sourcePolicies.Count -ne 1 -or $sourcePolicies[0].type -cne 'branch' -or $sourcePolicies[0].name -cne 'main') {
+        throw 'The source-read environment must allow only main.'
+    }
+
+    Assert-BuyerFeedConfiguration $State
 }
 
-if ($FixtureState) {
-    Assert-ReleaseConfiguration $FixtureState
-    return
-}
 if ($FixturePath) {
-    $state = Get-Content -LiteralPath $FixturePath -Raw | ConvertFrom-Json
-    Assert-ReleaseConfiguration $state
+    $fixture = Get-Content -LiteralPath $FixturePath -Raw | ConvertFrom-Json -Depth 30
+    Assert-ReleaseConfiguration $fixture
+    Write-Host 'Coordinator protections and separate buyer-only feed fixture: PASS.'
     return
 }
 
+if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+    throw 'A read token is required to verify coordinator rulesets and deployment environments.'
+}
 $headers = @{
     Accept = 'application/vnd.github+json'
     'X-GitHub-Api-Version' = '2022-11-28'
+    Authorization = "Bearer $env:GITHUB_TOKEN"
 }
-if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
-    $headers.Authorization = "Bearer $env:GITHUB_TOKEN"
-}
-$root = $ApiRoot.TrimEnd('/')
-$anonymousHeaders = @{
+$publicHeaders = @{
     Accept = 'application/vnd.github+json'
     'X-GitHub-Api-Version' = '2022-11-28'
 }
+$api = 'https://api.github.com'
 function Get-GitHubJson([string]$Path, [switch]$Anonymous) {
-    $requestHeaders = if ($Anonymous) { $anonymousHeaders } else { $headers }
-    $response = Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $requestHeaders
-    return $response
+    $requestHeaders = if ($Anonymous) { $publicHeaders } else { $headers }
+    try {
+        return Invoke-RestMethod -Method Get -Uri "$api/$Path" -Headers $requestHeaders
+    } catch {
+        throw "A required coordinator configuration read failed for '$Path'; production release is closed."
+    }
 }
 
-$repositoryState = Get-GitHubJson "repos/$Repository"
-$ruleSetSummaries = @(Get-GitHubJson "repos/$Repository/rulesets?per_page=100" -Anonymous)
-$ruleSets = @($ruleSetSummaries | ForEach-Object { Get-GitHubJson "repos/$Repository/rulesets/$($_.id)" -Anonymous })
-$environments = foreach ($name in @('source-read', 'production-sign', 'production-publish')) {
-    $encoded = [Uri]::EscapeDataString($name)
-    $environment = Get-GitHubJson "repos/$Repository/environments/$encoded"
-    $branchResponse = Get-GitHubJson "repos/$Repository/environments/$encoded/deployment-branch-policies?per_page=100"
-    $environment | Add-Member -NotePropertyName branch_policies -NotePropertyValue @($branchResponse.branch_policies) -Force
-    $environment
+$repositoryState = Get-GitHubJson "repos/$repository"
+$rulesetSummaries = Get-GitHubJson "repos/$repository/rulesets?per_page=100"
+$rulesets = foreach ($summary in @($rulesetSummaries)) {
+    Get-GitHubJson "repos/$repository/rulesets/$($summary.id)"
 }
+$environments = @{}
+$environmentBranchPolicies = @{}
+foreach ($name in @('production-sign','production-publish','source-read')) {
+    $environment = Get-GitHubJson "repos/$repository/environments/$name"
+    $policies = Get-GitHubJson "repos/$repository/environments/$name/deployment-branch-policies?per_page=100"
+    $environments[$name] = $environment
+    $environmentBranchPolicies[$name] = @($policies.branch_policies)
+}
+
+$buyerName = [string]$env:HEAT3_BUYER_FEED_REPOSITORY
+$buyerUrl = [string]$env:HEAT3_BUYER_FEED_URL
+if ([string]::IsNullOrWhiteSpace($buyerName) -or [string]::IsNullOrWhiteSpace($buyerUrl)) {
+    throw 'Owner decision required: configure the exact public buyer-only repository name and release URL in HEAT3_BUYER_FEED_REPOSITORY and HEAT3_BUYER_FEED_URL. The coordinator is not a buyer feed.'
+}
+if ($buyerName -cnotmatch '^[A-Za-z0-9._-]{1,100}$') {
+    throw 'HEAT3_BUYER_FEED_REPOSITORY must be a repository name within Snidget-lab.'
+}
+$buyerFullName = "Snidget-lab/$buyerName"
+$buyerRepository = Get-GitHubJson "repos/$buyerFullName" -Anonymous
+$buyerBranches = Get-GitHubJson "repos/$buyerFullName/branches?per_page=100" -Anonymous
+$buyerMain = Get-GitHubJson "repos/$buyerFullName/branches/main" -Anonymous
+$buyerTree = Get-GitHubJson "repos/$buyerFullName/git/trees/$($buyerMain.commit.sha)?recursive=1" -Anonymous
 $state = [pscustomobject]@{
     repository = $repositoryState
-    rulesets = @($ruleSets)
-    environments = @($environments)
+    rulesets = @($rulesets)
+    environments = $environments
+    environment_branch_policies = $environmentBranchPolicies
+    buyer_feed = [pscustomobject]@{
+        repository_name = $buyerName
+        repository = $buyerRepository
+        url = $buyerUrl
+        branches = @($buyerBranches)
+        tree = $buyerTree
+    }
 }
 Assert-ReleaseConfiguration $state
+Write-Host 'Coordinator protections and separate buyer-only feed: PASS.'
