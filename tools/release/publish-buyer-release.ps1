@@ -2,6 +2,8 @@ param(
     [Parameter(Mandatory = $true)][ValidateSet('Prepare', 'Validate', 'Publish')][string]$Mode,
     [Parameter(Mandatory = $true)][string]$StageDirectory,
     [string]$PrivateArchiveReleaseId,
+    [Parameter(Mandatory = $true)][string]$BuyerRepository,
+    [Parameter(Mandatory = $true)][string]$BuyerReleaseUrl,
     [Parameter(Mandatory = $true)][string]$ExpectedProductId,
     [Parameter(Mandatory = $true)][string]$LicenseKeyringFingerprint,
     [Parameter(Mandatory = $true)][string]$BuyerArtifactPublicKeys,
@@ -18,8 +20,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100}$' -or
+    $BuyerRepository.ToLowerInvariant() -cin @('snidget-lab/releases','snidget-lab/private-releases','snidget-lab/heat-toolkit') -or
+    $BuyerReleaseUrl -cne "https://github.com/$BuyerRepository/releases/") {
+    throw 'Buyer publication destination must be a separately configured buyer-only repository and canonical release URL.'
+}
 $script:ArchiveRepository = 'Snidget-lab/private-releases'
-$script:PublicRepository = 'Snidget-lab/releases'
+$script:PublicRepository = $BuyerRepository
+$script:BuyerReleaseUrl = $BuyerReleaseUrl
+$script:AllowedUrlRules = "github.com|/$BuyerRepository/releases/"
 $script:AllowedBuyerNames = @(
     'heat3_povorotnik-{0}.msi',
     'heat3_povorotnik-{0}-{1}.zip',
@@ -123,7 +132,7 @@ function Download-GitHubAsset([string]$ApiPath, [string]$Token, [string]$Destina
 }
 
 function Assert-CanonicalIndex([object]$Index) {
-    if ($Index.schema_version -ne 3 -or
+    if ($Index.schema_version -ne 4 -or
         $Index.source_repository -cne 'Snidget-lab/heat-toolkit' -or
         $Index.source_ref -cne 'refs/heads/main' -or
         $Index.source_commit -cnotmatch '^[0-9a-f]{40}$' -or
@@ -133,6 +142,8 @@ function Assert-CanonicalIndex([object]$Index) {
         $Index.source_artifact_digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
         $Index.coordinator_repository -cne 'Snidget-lab/releases' -or
         $Index.coordinator_commit -cnotmatch '^[0-9a-f]{40}$' -or
+        $Index.buyer_repository -cne $script:PublicRepository -or
+        $Index.buyer_release_url -cne $script:BuyerReleaseUrl -or
         $Index.candidate_index_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
         $Index.product_id -cnotmatch '^(?!0{32}$)[0-9a-f]{32}$' -or
         $Index.product_id -cne $ExpectedProductId -or
@@ -165,11 +176,11 @@ function Verify-IndexSignature([string]$IndexPath, [string]$SignaturePath, [obje
         --product-id $Index.product_id --version $Index.version `
         --keyring $UpdatePublicKeyring --keyring-fingerprint $UpdateKeyringFingerprint `
         --primary-key-id $UpdateManifestKeyId `
-        --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/'
+        --allowed-url-rules $script:AllowedUrlRules
     if ($LASTEXITCODE -ne 0) { throw 'Private archive index signature verification failed.' }
 }
 
-function Assert-ArchiveAssetMetadata([object[]]$Assets, [object]$Index, [object]$Bundles) {
+function Assert-ArchiveAssetMetadata([object[]]$Assets, [object]$Index, [object]$Bundles, [string]$IndexPath, [string]$SignaturePath) {
     $expectedNames = @('archive-index.json', 'archive-index.sig.json', $Bundles.Buyer.name, $Bundles.Seller.name)
     if ($Assets.Count -ne $expectedNames.Count -or
         @($Assets | Where-Object { $_.name -cnotin $expectedNames }).Count -gt 0 -or
@@ -185,6 +196,15 @@ function Assert-ArchiveAssetMetadata([object[]]$Assets, [object]$Index, [object]
             elseif ($asset.name -ceq 'archive-index.sig.json') { 16384 }
             else { 2000000000 }
         if ([long]$asset.size -gt $maxBytes) { throw 'Private archive asset exceeds its allowed size.' }
+    }
+    $indexAsset = @($Assets | Where-Object name -CEQ 'archive-index.json')
+    $signatureAsset = @($Assets | Where-Object name -CEQ 'archive-index.sig.json')
+    if ($indexAsset.Count -ne 1 -or $signatureAsset.Count -ne 1 -or
+        [long]$indexAsset[0].size -ne [long](Get-Item -LiteralPath $IndexPath).Length -or
+        $indexAsset[0].digest -cne "sha256:$(Get-Hash $IndexPath)" -or
+        [long]$signatureAsset[0].size -ne [long](Get-Item -LiteralPath $SignaturePath).Length -or
+        $signatureAsset[0].digest -cne "sha256:$(Get-Hash $SignaturePath)") {
+        throw 'Private archive index or signature read-back differs from the exact locally verified bytes.'
     }
     foreach ($bundle in @($Bundles.Buyer, $Bundles.Seller)) {
         $remote = @($Assets | Where-Object name -CEQ $bundle.name)
@@ -363,7 +383,7 @@ function Assert-BuyerPayload([object]$Index, [string]$BuyerDirectory, [string]$Z
     & $UpdateManifestVerifierPath verify --msi $msiPath --manifest $manifestPath `
         --product-id $Index.product_id --version $version `
         --keyring $UpdatePublicKeyring --keyring-fingerprint $UpdateKeyringFingerprint `
-        --primary-key-id $UpdateManifestKeyId --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/'
+        --primary-key-id $UpdateManifestKeyId --allowed-url-rules $script:AllowedUrlRules
     if ($LASTEXITCODE -ne 0) { throw 'Buyer update manifest signature or product URL verification failed.' }
 
     $payloadDirectory = Join-Path $StageDirectory 'verify-payload'
@@ -462,7 +482,7 @@ function Prepare-PrivateArchive([string]$StageRoot) {
     $bundles = Assert-CanonicalIndex $index
     Verify-IndexSignature $indexPath (Join-Path $archivePath 'archive-index.sig.json') $index
     if ($release.tag_name -cne $index.archive_release_tag) { throw 'Private release ID does not match the signed archive release tag.' }
-    [void](Assert-ArchiveAssetMetadata $assetRecords $index $bundles)
+    [void](Assert-ArchiveAssetMetadata $assetRecords $index $bundles $indexPath (Join-Path $archivePath 'archive-index.sig.json'))
     $buyerAsset = @($assetRecords | Where-Object name -CEQ $bundles.Buyer.name)
     if ($buyerAsset.Count -ne 1) { throw 'Signed buyer bundle is missing from the private release.' }
     Download-GitHubAsset "repos/$($script:ArchiveRepository)/releases/assets/$($buyerAsset[0].id)" `
@@ -470,6 +490,26 @@ function Prepare-PrivateArchive([string]$StageRoot) {
     $zipInfo = Expand-BuyerBundle (Join-Path $archivePath $bundles.Buyer.name) $index $bundles.Buyer $buyerPath
     [void](Assert-BuyerPayload $index $buyerPath $zipInfo.ZipName)
     Write-Output 'Private archive buyer bundle downloaded and validated; seller bundle was not requested.'
+}
+
+function Assert-PrivateArchiveInventory([object]$Index, [object]$Bundles, [string]$IndexPath, [string]$SignaturePath) {
+    if ($PrivateArchiveReleaseId -cnotmatch '^[1-9][0-9]{0,18}$' -or
+        [string]::IsNullOrWhiteSpace($env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN)) {
+        throw 'A fresh private archive read token and exact release ID are required immediately before buyer publication.'
+    }
+    $repo = (Invoke-GitHubJson GET "repos/$($script:ArchiveRepository)" $null $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN @(200)).Data
+    if ($repo.full_name -cne $script:ArchiveRepository -or $repo.private -ne $true -or
+        $repo.archived -eq $true -or $repo.default_branch -cne 'main') {
+        throw 'Private archive is not the expected private staging repository.'
+    }
+    $release = (Invoke-GitHubJson GET "repos/$($script:ArchiveRepository)/releases/$PrivateArchiveReleaseId" $null $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN @(200)).Data
+    if ([string]$release.id -cne $PrivateArchiveReleaseId -or
+        $release.tag_name -cne $Index.archive_release_tag -or
+        $release.target_commitish -cne 'main' -or $release.draft -ne $true -or $release.prerelease -ne $true) {
+        throw 'Private archive release identity or unpublished state changed before buyer publication.'
+    }
+    [void](Assert-ArchiveAssetMetadata @($release.assets) $Index $Bundles $IndexPath $SignaturePath)
+    Verify-IndexSignature $IndexPath $SignaturePath $Index
 }
 
 function Compare-Version([string]$Left, [string]$Right) {
@@ -489,10 +529,23 @@ function Invoke-Publication([object]$Validated) {
         throw 'A public-repository contents:write token is required only after buyer package validation.'
     }
     $token = $env:HEAT3_PUBLIC_RELEASE_WRITE_TOKEN
-    $repo = (Invoke-GitHubJson GET 'repos/Snidget-lab/releases' $null $token @(200)).Data
+    $repo = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)" $null $token @(200)).Data
     if ($repo.full_name -cne $script:PublicRepository -or $repo.private -ne $false -or
         $repo.archived -eq $true -or $repo.default_branch -cne 'main') {
-        throw 'Buyer publication destination is not the public Snidget-lab/releases repository on main.'
+        throw 'Buyer publication destination is not the configured separate public buyer-only repository on main.'
+    }
+    $branches = @((Invoke-GitHubJson GET "repos/$($script:PublicRepository)/branches?per_page=100" $null $token @(200)).Data)
+    if ($branches.Count -ne 1 -or $branches[0].name -cne 'main') {
+        throw 'Buyer-only feed must contain exactly one Git branch, main.'
+    }
+    $mainBranch = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)/branches/main" $null $token @(200)).Data
+    $tree = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)/git/trees/$($mainBranch.commit.sha)?recursive=1" $null $token @(200)).Data
+    $treeEntries = @($tree.tree)
+    $allowedRootFiles = @('README.md','LICENSE','SECURITY.md')
+    if ($tree.truncated -ne $false -or $treeEntries.Count -ne 3 -or
+        @($treeEntries | Where-Object { $_.type -cne 'blob' -or $_.path -cnotin $allowedRootFiles }).Count -gt 0 -or
+        @($allowedRootFiles | Where-Object { @($treeEntries | Where-Object path -CEQ $_).Count -ne 1 }).Count -gt 0) {
+        throw 'Buyer feed contains non-allowlisted source, workflow or coordinator content; only minimal public documentation is permitted.'
     }
     $version = [string]$Validated.Index.version
     $productId = [string]$Validated.Index.product_id
@@ -670,6 +723,9 @@ if ($Mode -in @('Validate', 'Publish')) {
     }
     $zipInfo = Expand-BuyerBundle $bundleFiles[0].FullName $index $bundles.Buyer $buyerPath
     $validated = Assert-BuyerPayload $index $buyerPath $zipInfo.ZipName
-    if ($Mode -eq 'Publish') { Invoke-Publication $validated }
+    if ($Mode -eq 'Publish') {
+        Assert-PrivateArchiveInventory -Index $index -Bundles $bundles -IndexPath $indexPath -SignaturePath $signaturePath
+        Invoke-Publication $validated
+    }
     else { Write-Output "Buyer candidate validated locally for Product ID $($index.product_id) version $($index.version); no network mutation performed." }
 }
