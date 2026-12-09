@@ -329,7 +329,10 @@ self-signed test certificates. Its source candidate is explicitly marked
 reject it before any archive output is created. The fixture checks buyer/seller
 asset allowlists, manifest verification, provenance, checksums, and that
 production validation rejects fixture-only input. It has no network or
-publication call. Local Windows execution passed with WiX 3.14.1; the updated
-Blacksmith run is pending. No production key, source candidate, release, or
-signing workflow was used, and this standalone composer is not wired into the
-protected production workflow.
+publication call. Local Windows execution passed with WiX 3.14.1. Exact PR
+Blacksmith run
+[48223680056](https://github.com/Snidget-lab/releases/actions/runs/48223680056)
+passed on code commit `7992da5c98b650532c07f3ed23b76b6f8c30009`; all Rust,
+private-archive, MSI/ZIP, Authenticode, and composer fixture steps succeeded.
+No production key, source candidate, release, or signing workflow was used, and
+this standalone composer is not wired into the protected production workflow.
