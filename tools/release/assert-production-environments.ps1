@@ -83,8 +83,14 @@ function Assert-ReleaseConfiguration([object]$State) {
         @($statusRules[0].parameters.required_status_checks | Where-Object { $_.context -ceq $requiredCoordinatorCheck }).Count -ne 1) {
         throw "Coordinator main ruleset must require the exact status check '$requiredCoordinatorCheck' with strict up-to-date enforcement."
     }
-    if (@($tagRuleset[0].conditions.ref_name.include | Where-Object { $_ -ceq 'refs/tags/heat3-v*' }).Count -ne 1) {
-        throw 'Coordinator product-version tag ruleset must target heat3-v* tags.'
+    $tagPatterns = @($tagRuleset[0].conditions.ref_name.include)
+    if (@($tagPatterns | Where-Object { $_ -cin @('refs/tags/heat3-v*', 'refs/tags/*-v*') }).Count -lt 1) {
+        throw 'Coordinator product-version tag ruleset must protect heat3-v* tags, explicitly or through the existing broader *-v* pattern.'
+    }
+    $tagRules = @($tagRuleset[0].rules)
+    if (@($tagRules | Where-Object { $_.type -ceq 'deletion' }).Count -ne 1 -or
+        @($tagRules | Where-Object { $_.type -ceq 'update' }).Count -ne 1) {
+        throw 'Coordinator product-version tag ruleset must retain update and deletion protection.'
     }
 
     foreach ($name in @('production-sign','production-publish')) {

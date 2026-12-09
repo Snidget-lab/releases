@@ -60,8 +60,8 @@ $fixture = [pscustomobject]@{
         [pscustomobject]@{
             name = 'Protect product version tags'
             enforcement = 'active'
-            conditions = [pscustomobject]@{ ref_name = [pscustomobject]@{ include = @('refs/tags/heat3-v*') } }
-            rules = @([pscustomobject]@{ type = 'creation' },[pscustomobject]@{ type = 'update' },[pscustomobject]@{ type = 'deletion' })
+            conditions = [pscustomobject]@{ ref_name = [pscustomobject]@{ include = @('refs/tags/*-v*') } }
+            rules = @([pscustomobject]@{ type = 'deletion' },[pscustomobject]@{ type = 'update' })
         }
     )
     environments = @{
@@ -128,6 +128,8 @@ Test-Rejected 'main ruleset missing required coordinator CI' { param($x) $x.rule
 Test-Rejected 'main ruleset has wrong required coordinator CI' { param($x) $x.rulesets[0].rules[3].parameters.required_status_checks[0].context = 'Other workflow' }
 Test-Rejected 'main ruleset allows stale required CI' { param($x) $x.rulesets[0].rules[3].parameters.strict_required_status_checks_policy = $false }
 Test-Rejected 'product tag ruleset inactive' { param($x) $x.rulesets[1].enforcement = 'disabled' }
+Test-Rejected 'product tag ruleset missing deletion protection' { param($x) $x.rulesets[1].rules = @($x.rulesets[1].rules | Where-Object type -ne 'deletion') }
+Test-Rejected 'product tag ruleset missing update protection' { param($x) $x.rulesets[1].rules = @($x.rulesets[1].rules | Where-Object type -ne 'update') }
 Test-Rejected 'production-sign has only one eligible reviewer' { param($x) $x.environments.'production-sign'.protection_rules[0].reviewers = @($reviewers[0]) }
 Test-Rejected 'production-publish has only one eligible reviewer' { param($x) $x.environments.'production-publish'.protection_rules[0].reviewers = @($reviewers[0]) }
 Test-Rejected 'self-review is allowed' { param($x) $x.environments.'production-sign'.protection_rules[0].prevent_self_review = $false }
@@ -153,4 +155,4 @@ Test-Rejected 'buyer feed URL does not match repository' { param($x) $x.buyer_fe
 Test-Rejected 'buyer feed tree is truncated' { param($x) $x.buyer_feed.tree.truncated = $true }
 
 Remove-Item -LiteralPath $temp -Recurse -Force
-Write-Output 'Production environment fixture tests: PASS (1 eligible, 24 fail-closed cases).'
+Write-Output 'Production environment fixture tests: PASS (1 eligible, 26 fail-closed cases).'
