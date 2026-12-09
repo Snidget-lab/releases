@@ -93,6 +93,21 @@ future caller must use those outputs as immutable inputs to a fresh signing
 job and repeat artifact download and validation after environment approval;
 the outputs do not grant signing or archive permissions.
 
+The coordinator now contains `tools/release/heat3-artifact-sign`, which signs
+and verifies the source-compatible `.integrity` sidecar for one protected
+buyer or seller PE. It checks the protected build marker, product/version,
+canonical keyring fingerprint, key ID, full executable digest, and refuses to
+replace an existing sidecar. The signing seed is accepted only from a named
+environment variable and is zeroized in memory. This CLI does not establish
+trust in the fingerprint supplied by its caller; the protected workflow must
+compare that value with an independently approved coordinator setting and bind
+the input to the exact source run/artifact above. This sidecar is not
+Authenticode and does not sign MSI/ZIP packages. A credential-free Windows CI
+workflow is configured to exercise the CLI with random test keys and synthetic
+buyer and seller PE fixtures; local Rust 1.90 checks pass, while the workflow's
+first CI run is still pending. Production signing, packaging, and archive
+upload remain separate gates.
+
 `.github/workflows/heat3-production-sign.yml` currently stops at an
 approval-gated input revalidation on a fresh Blacksmith Windows runner. After
 approval it rechecks the exact source run and attempt, downloads the same
@@ -108,18 +123,15 @@ The live source state is not release-eligible. Source `main` remains at
 `4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
 [38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)
 failed at `rust-client / Check source hygiene`. Draft source PR #154 at
-`7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0` is not merged. Its latest exact-head
-push run [48179164385](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48179164385)
-has `rust-client`, `rust-msrv`, `license-admin`, `offline-license-vault`, and
-`release-secret-scan` successful; `hostile-input-fuzz` is still queued. Its PR
-run [48179176304](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48179176304)
-now has the same five required checks successful, with `hostile-input-fuzz`
-still queued. The source signer and publisher remain skipped in both runs.
-These are feature-branch runs, not a protected-main run, and neither has the
-candidate artifact. Earlier exact-head runs exposed two candidate-test harness
-issues; both are corrected in this head, and the runner-equivalent local test
-passes. The eligibility gate rejects the current main and the unmerged
-candidate.
+`be538b81f8a8c18dc664cc9d43dd53c3a2266fff` is not merged. Exact push run
+[48194953080](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48194953080)
+has `hostile-input-fuzz`, `rust-msrv`, `license-admin`, `offline-license-vault`,
+and `release-secret-scan` successful; `rust-client` is still running. Exact PR
+run [48194964781](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48194964781)
+has all six required checks successful. The candidate builder, source signer,
+and publisher are skipped. These are feature-branch runs, not a
+protected-main run, and no eligible candidate artifact exists. The eligibility
+gate rejects the current main and the unmerged candidate.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
