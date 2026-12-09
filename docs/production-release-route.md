@@ -283,4 +283,9 @@ This crate remains a standalone capability: neither protected signing nor the
 post-approval workflow invokes it, and there is no release-eligible source
 artifact or owner-approved production update key yet. No production key was
 used, and no signing, upload, tag, or release was performed. Exact-head
-Blacksmith CI for this change is pending.
+Blacksmith PR run [48212307019](https://github.com/Snidget-lab/releases/actions/runs/48212307019)
+on `d537c70c854da4ab7dad4ffc010ed3549a525e0f` completed successfully. The
+Windows runner passed both Rust crates' formatting, Clippy, and tests, the
+manifest CLI help, private archive and mocked uploader fixtures, and WiX
+buyer/seller MSI/ZIP inspection. This validates fixture and tool behavior; it
+does not execute production signing or publication.
