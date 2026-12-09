@@ -104,9 +104,10 @@ compare that value with an independently approved coordinator setting and bind
 the input to the exact source run/artifact above. This sidecar is not
 Authenticode and does not sign MSI/ZIP packages. A credential-free Windows CI
 workflow is configured to exercise the CLI with random test keys and synthetic
-buyer and seller PE fixtures; local Rust 1.90 checks pass, while the workflow's
-first CI run is still pending. Production signing, packaging, and archive
-upload remain separate gates.
+buyer and seller PE fixtures. Local Rust 1.90 checks pass, and exact PR run
+[48199397558](https://github.com/Snidget-lab/releases/actions/runs/48199397558)
+passed on coordinator commit `9cd3a3ac634ce40061a85b8659920a191911ca58`.
+Production signing, packaging, and archive upload remain separate gates.
 
 `.github/workflows/heat3-production-sign.yml` currently stops at an
 approval-gated input revalidation on a fresh Blacksmith Windows runner. After
