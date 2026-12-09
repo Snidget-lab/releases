@@ -82,7 +82,7 @@ if ($publisher -match '/releases/latest' -or
     $publisher -notmatch 'Assert-PrivateArchiveInventory' -or
     $publisher -notmatch 'buyer_repository' -or
     $publisher -notmatch 'buyer_release_url' -or
-    [regex]::Matches($publisher, '--repository \\$BuyerRepository').Count -lt 2 -or
+    [regex]::Matches($publisher, '--repository \$BuyerRepository').Count -lt 2 -or
     $publisher -notmatch 'make_latest = ''false''' -or
     $publisher -notmatch '\$tag = "\$productId-v\$version"' -or
     $publisher -notmatch 'Buyer release version must be newer than the latest published version' -or
