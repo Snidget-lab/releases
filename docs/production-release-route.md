@@ -426,11 +426,16 @@ private archive and are never uploaded as public buyer assets.
 workflow on coordinator `main`, separate from private signing/archive upload.
 It accepts only an opaque private archive release ID. A read-only App token
 scoped to `private-releases` downloads the signed index, its signature, and the
-buyer bundle. The seller bundle's bytes are never requested. The coordinator
-checks the exact source-artifact lineage, buyer bundle inventory and hashes,
-update-manifest signature over the MSI, whole-file integrity, and pinned buyer
-Authenticode before creating a separate write token scoped to the public
-`releases` repository.
+buyer bundle. The seller bundle's bytes are never requested. The
+`production-publish` environment must contain
+`HEAT3_PRIVATE_ARCHIVE_APP_CLIENT_ID` and
+`HEAT3_PRIVATE_ARCHIVE_APP_PRIVATE_KEY` as environment-scoped values; this
+workflow requests only `contents:read` for that token. The same App key is
+separately required in `production-sign` for the archive write token. The
+coordinator checks the exact source-artifact lineage, buyer bundle inventory
+and hashes, update-manifest signature over the MSI, whole-file integrity, and
+pinned buyer Authenticode before creating a separate write token scoped to the
+public `releases` repository.
 
 The public tag is `<ProductId>-vX.Y.Z`; no generic `/releases/latest` URL is
 used, and both draft creation and final publication set `make_latest: false`.
