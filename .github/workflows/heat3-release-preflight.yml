@@ -26,6 +26,9 @@ on:
       source_run_attempt:
         description: Exact attempt of the successful source workflow run
         value: ${{ jobs.read-only-preflight.outputs.source_run_attempt }}
+      archive_date:
+        description: Stable UTC date of the exact source run for resumable package names
+        value: ${{ jobs.read-only-preflight.outputs.archive_date }}
       artifact_id:
         description: Exact private candidate artifact ID
         value: ${{ jobs.read-only-preflight.outputs.artifact_id }}
@@ -67,6 +70,7 @@ jobs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       source_run_id: ${{ steps.source.outputs.source_run_id }}
       source_run_attempt: ${{ steps.source.outputs.source_run_attempt }}
+      archive_date: ${{ steps.source.outputs.archive_date }}
       artifact_id: ${{ steps.source.outputs.artifact_id }}
       artifact_name: ${{ steps.source.outputs.artifact_name }}
       artifact_digest: ${{ steps.source.outputs.artifact_digest }}
@@ -124,9 +128,13 @@ jobs:
           if (-not $eligible.SourceRunId -or -not $eligible.SourceRunAttempt -or -not $eligible.ArtifactId) {
             throw 'Source eligibility did not return a verified run and artifact identity.'
           }
+          if ($eligible.ArchiveDate -cnotmatch '^[0-9]{8}$') {
+            throw 'Source eligibility did not return a stable UTC archive date.'
+          }
           "source_sha=$($eligible.SourceSha)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "source_run_id=$($eligible.SourceRunId)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "source_run_attempt=$($eligible.SourceRunAttempt)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "archive_date=$($eligible.ArchiveDate)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "artifact_id=$($eligible.ArtifactId)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "artifact_name=$($eligible.ArtifactName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "artifact_digest=$($eligible.ArtifactDigest)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

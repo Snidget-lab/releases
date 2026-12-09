@@ -4,6 +4,12 @@ on:
   pull_request:
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
+      - '.github/workflows/heat3-production-sign.yml'
+      - '.github/workflows/heat3-release-preflight.yml'
+      - 'docs/production-release-route.md'
+      - 'tools/release/assert-source-eligibility.ps1'
+      - 'tools/release/assert-production-environments.ps1'
+      - 'tools/release/cleanup-production-sign-temp.ps1'
       - 'tools/release/heat3-artifact-sign/**'
       - 'tools/release/heat3-update-manifest/**'
       - 'tools/release/prepare-private-archive.ps1'
@@ -12,6 +18,9 @@ on:
       - 'tools/release/assert-private-candidate-artifact.ps1'
       - 'tools/release/compose-private-candidate.ps1'
       - 'tools/release/test-private-candidate-composer.ps1'
+      - 'tools/release/test-production-sign-workflow.ps1'
+      - 'tools/release/test-production-environments.ps1'
+      - 'tools/release/test-source-eligibility.ps1'
       - 'tools/release/build-product-packages.ps1'
       - 'tools/release/heat3-package-layout.wxs'
       - 'tools/release/test-package-layout.ps1'
@@ -23,6 +32,12 @@ on:
       - main
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
+      - '.github/workflows/heat3-production-sign.yml'
+      - '.github/workflows/heat3-release-preflight.yml'
+      - 'docs/production-release-route.md'
+      - 'tools/release/assert-source-eligibility.ps1'
+      - 'tools/release/assert-production-environments.ps1'
+      - 'tools/release/cleanup-production-sign-temp.ps1'
       - 'tools/release/heat3-artifact-sign/**'
       - 'tools/release/heat3-update-manifest/**'
       - 'tools/release/prepare-private-archive.ps1'
@@ -31,6 +46,9 @@ on:
       - 'tools/release/assert-private-candidate-artifact.ps1'
       - 'tools/release/compose-private-candidate.ps1'
       - 'tools/release/test-private-candidate-composer.ps1'
+      - 'tools/release/test-production-sign-workflow.ps1'
+      - 'tools/release/test-production-environments.ps1'
+      - 'tools/release/test-source-eligibility.ps1'
       - 'tools/release/build-product-packages.ps1'
       - 'tools/release/heat3-package-layout.wxs'
       - 'tools/release/test-package-layout.ps1'
@@ -93,6 +111,18 @@ jobs:
       - name: Run private archive and mocked uploader fixtures
         shell: pwsh
         run: pwsh -NoLogo -NoProfile -File tools/release/test-private-archive.ps1
+
+      - name: Test exact source eligibility and retry identity
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-source-eligibility.ps1
+
+      - name: Test production environment protection contract
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-production-environments.ps1
+
+      - name: Test protected signing workflow and safe cleanup
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-production-sign-workflow.ps1
 
       - name: Build and inspect buyer/seller MSI and ZIP fixtures
         shell: pwsh

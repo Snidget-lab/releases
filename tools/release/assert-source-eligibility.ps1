@@ -39,6 +39,14 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
     if ($run.status -cne 'completed' -or $run.conclusion -cne 'success') {
         throw 'The latest exact-SHA main push run of the canonical workflow did not succeed.'
     }
+    $createdAtText = [string]$run.created_at
+    $createdAt = [DateTimeOffset]::MinValue
+    if ($createdAtText -notmatch '(?:Z|[+-][0-9]{2}:[0-9]{2})$' -or
+        -not [DateTimeOffset]::TryParse($createdAtText, [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None, [ref]$createdAt)) {
+        throw 'The exact source run has no valid timezone-aware creation timestamp.'
+    }
+    $archiveDate = $createdAt.UtcDateTime.ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
 
     $jobs = @($State.jobs)
     foreach ($name in $requiredJobs) {
@@ -74,6 +82,7 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
         SourceSha = $Sha
         SourceRunId = [string]$run.id
         SourceRunAttempt = [string]$run.run_attempt
+        ArchiveDate = $archiveDate
         ArtifactId = [string]$artifact.id
         ArtifactName = [string]$artifact.name
         ArtifactDigest = [string]$artifact.digest

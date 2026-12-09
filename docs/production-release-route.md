@@ -211,9 +211,9 @@ schema 3 records both bundle digests and the exact source/product/version/run
 identity, including the source run attempt, source artifact ID, GitHub artifact
 digest, coordinator SHA, and candidate-index digest. Its schema-7 provenance
 binds the same values to each buyer or seller package. The private uploader
-checks those lineage fields before any network call. The future coordinator
-workflow must pass the exact values from post-approval source revalidation; the
-signing workflow is not connected to archive preparation yet.
+checks those lineage fields before any network call. The production-sign
+workflow now passes the exact values from post-approval source revalidation;
+its credentialed run remains unexecuted.
 
 `tools/release/publish-private-archive.ps1` now validates the complete handoff
 without extraction and can create/resume an unpublished prerelease draft in
@@ -223,11 +223,10 @@ repository is still private and targets `main` after upload, and verifies that
 the draft still targets `main` and remains unpublished. Error and success logs
 do not print the private source run identity or archive tag. Local fixtures and
 mocked HTTP contract checks pass; the credentialed transport has not been
-exercised and is not wired into the workflow. It checks the source identity claimed by the
-index, so the future signing workflow must run the live source-eligibility
-gate before invoking it with an archive-scoped token. Downloading and
-verifying the buyer bundle in the separate publication job remains
-unimplemented.
+exercised. The protected production-sign workflow now invokes it only after
+live source-eligibility revalidation, package composition, and local archive
+validation, using an archive-scoped token. Downloading and verifying the buyer
+bundle in the separate publication job remains unimplemented.
 
 The source-ref and private-candidate-builder changes are proposed in source
 draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), head
@@ -248,9 +247,12 @@ This route is selected, but the coordinator is **not ready to sign or publish**.
 The public coordinator changes remain in draft [PR #1](https://github.com/Snidget-lab/releases/pull/1).
 Its draft preflight now contains a read-only source artifact download and
 inventory verification gate, and the post-approval workflow rechecks that exact
-handoff on a fresh runner; neither workflow has been run against a real
-candidate. It has no build, signing, archive-upload, public-write, release, or
-tag step. The source draft contains a gated secret-free candidate builder,
+handoff on a fresh runner. The post-approval workflow now contains
+coordinator-owned signer builds, buyer/seller composition, private archive
+preparation, local archive validation, and an archive-scoped write token for the
+fixed private destination. Neither workflow has been run against a real
+candidate; the coordinator PR remains draft. There is no public repository
+write, public release, or public tag step in this workflow. The source draft contains a gated secret-free candidate builder,
 but the builder is not merged, enabled, or proven by an exact-main run, so no
 eligible source artifact exists yet.
 
@@ -299,10 +301,11 @@ source manifest signer and its runtime verifier from source SHA
 fixture key and a synthetic MSI; the fixture files and local Cargo outputs were
 removed afterward.
 
-This crate remains a standalone capability: neither protected signing nor the
-post-approval workflow invokes it, and there is no release-eligible source
-artifact or owner-approved production update key yet. No production key was
-used, and no signing, upload, tag, or release was performed. Exact-head
+The coordinator composer now invokes this crate after the post-approval
+candidate revalidation. There is still no release-eligible source artifact or
+owner-approved production update key. No production key was used, and the
+protected workflow has not been run; no signing, upload, tag, or release was
+performed. Exact-head
 Blacksmith PR run [48212307019](https://github.com/Snidget-lab/releases/actions/runs/48212307019)
 on `d537c70c854da4ab7dad4ffc010ed3549a525e0f` completed successfully. The
 Windows runner passed both Rust crates' formatting, Clippy, and tests, the
@@ -335,4 +338,55 @@ Blacksmith run
 passed on code commit `7992da5c98b650532c07f3ed23b76b6f8c30009`; all Rust,
 private-archive, MSI/ZIP, Authenticode, and composer fixture steps succeeded.
 No production key, source candidate, release, or signing workflow was used, and
-this standalone composer is not wired into the protected production workflow.
+the composer remains fixture-only in local and CI checks. The production
+workflow integration is described below and remains undispatched.
+
+## Protected production-sign workflow integration
+
+`.github/workflows/heat3-production-sign.yml` now connects the coordinator
+composer and archive tools after the protected `production-sign` approval. It
+rechecks the exact source SHA/run/attempt/artifact ID and GitHub digest, verifies
+the candidate index/Product ID/versions again, then builds only the two
+coordinator-owned signer crates. It never checks out or executes source
+repository code. Buyer and seller packages are validated and prepared in
+separate directories; the private archive is validated locally before a
+distinct GitHub App token is minted for `Snidget-lab/private-releases` with
+only `contents:write`. The upload script checks that the destination remains
+private and on `main`, creates or resumes only the exact unpublished draft,
+rejects conflicting assets, and reads back the complete inventory and hashes.
+No seller bytes are uploaded as public Actions artifacts, and the workflow has
+no public repository write token or buyer release step.
+
+The dated ZIP name uses the exact successful source workflow run's
+timezone-aware `created_at`, normalized to UTC. Preflight exports this date and
+post-approval revalidation compares it again, so retries of the same source
+run keep the same asset name and can resume the same private draft.
+
+The workflow consumes public configuration through protected environment or
+repository variables and protected signing material from the `production-sign`
+environment. Required public variables are `HEAT3_OFFLINE_EXPECTED_PRODUCT_ID`,
+`HEAT3_OFFLINE_PUBLIC_KEYRING`, `HEAT3_LICENSE_KEYRING_FINGERPRINT`,
+`HEAT3_BUYER_ARTIFACT_PUBLIC_KEYS`, `HEAT3_BUYER_ARTIFACT_FINGERPRINT`,
+`HEAT3_BUYER_ARTIFACT_KEY_ID`, `HEAT3_SELLER_ARTIFACT_PUBLIC_KEYS`,
+`HEAT3_SELLER_ARTIFACT_FINGERPRINT`, `HEAT3_SELLER_ARTIFACT_KEY_ID`,
+`HEAT3_UPDATE_PUBLIC_KEYRING`, `HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT`,
+`HEAT3_UPDATE_PRIMARY_KEY_ID`, `HEAT3_CODESIGN_CERT_SHA256`,
+`HEAT_LICENSE_MANAGER_CODESIGN_CERT_SHA256`, `HEAT3_SOURCE_READ_APP_CLIENT_ID`,
+and `HEAT3_PRIVATE_ARCHIVE_APP_CLIENT_ID`. Required `production-sign` secrets
+are `HEAT3_ARTIFACT_SIGNING_SEED`,
+`HEAT_LICENSE_MANAGER_ARTIFACT_SIGNING_SEED`, `HEAT3_UPDATE_SIGNING_SEED`,
+buyer/seller Authenticode PFX and passwords, `HEAT3_SOURCE_READ_APP_PRIVATE_KEY`,
+and `HEAT3_PRIVATE_ARCHIVE_APP_PRIVATE_KEY`. The source-read App ID/key must
+also be configured in `source-read` for preflight. The source App remains
+read-only and scoped to `heat-toolkit`; the archive App is scoped only to
+`private-releases` and its token is created after local archive validation. No
+production trust values, signing secrets, or App credentials were read,
+created, or used in the fixture checks.
+
+Local synthetic checks cover the workflow's step order, secret injection scope,
+archive-token scope, UTC retry-date behavior, and cleanup restricted to
+run-owned `_temp` children. Exact-head Blacksmith CI must pass before this
+draft change is treated as validated. The workflow has not been dispatched. A
+release-eligible source `main` artifact, owner-approved trust values,
+configured App credentials, and the independent reviewer gate remain required;
+public publication stays a separate later approval.

@@ -19,6 +19,7 @@ $state = [pscustomobject]@{
         id = 987654321; run_number = 25; run_attempt = 1
         head_sha = $sha; head_branch = 'main'; event = 'push'
         path = '.github/workflows/rust.yml'; status = 'completed'; conclusion = 'success'
+        created_at = '2026-12-09T23:30:00Z'
         updated_at = '2026-12-08T10:00:00Z'
     })
     jobs = $jobs
@@ -47,13 +48,20 @@ function Test-Rejected([string]$Name, [scriptblock]$Mutation, [string]$Candidate
 
 $eligible = & $guard -SourceSha $sha -FixtureState $state
 if ($eligible.SourceRunId -cne '987654321' -or $eligible.SourceRunAttempt -cne '1' -or
-    $eligible.SourceSha -cne $sha -or $eligible.ArtifactId -cne '135792468' -or
+    $eligible.SourceSha -cne $sha -or $eligible.ArchiveDate -cne '20261209' -or
+    $eligible.ArtifactId -cne '135792468' -or
     $eligible.ArtifactName -cne $candidateArtifactName -or
     $eligible.ArtifactDigest -cne [string]$state.artifacts[0].digest) {
     throw 'Source eligibility returned a run or artifact identity different from the validated fixture.'
 }
 $resolvedFromMain = & $guard -FixtureState $state
 if ($resolvedFromMain.SourceSha -cne $sha) { throw 'Source eligibility did not resolve the protected default branch SHA.' }
+$utcBoundary = Copy-State $state
+$utcBoundary.workflow_runs[0].created_at = '2026-12-10T01:30:00+02:00'
+$utcEligible = & $guard -SourceSha $sha -FixtureState $utcBoundary
+if ($utcEligible.ArchiveDate -cne '20261209') {
+    throw 'Archive date did not use the exact source run timestamp normalized to UTC.'
+}
 Write-Output 'ACCEPTED one exact main push run with six green checks, a successful candidate build, a source-bound artifact, and skipped production jobs'
 Test-Rejected 'public source repository' { param($x) $x.repository.private = $false }
 Test-Rejected 'wrong default branch' { param($x) $x.repository.default_branch = 'release' }
@@ -83,5 +91,6 @@ Test-Rejected 'newer exact-SHA main run failed' {
     $latest.updated_at = '2026-12-08T11:00:00Z'
     $x.workflow_runs = @($x.workflow_runs[0], $latest)
 }
+Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 21 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 22 fail-closed cases).'
