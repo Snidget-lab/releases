@@ -426,9 +426,16 @@ versions and conflicting tags or assets, resumes only an exact matching draft,
 and reads back the complete asset names, sizes, and digests before treating a
 release as complete. Exact retries are read-only.
 
-This workflow and its publisher have passed local synthetic fixtures, but have
-not been dispatched. The public release App credentials
-`HEAT3_PUBLIC_RELEASE_APP_CLIENT_ID` and
+The buyer publisher's fixtures simulate `GITHUB_ACTIONS=true` and require the
+reserved fixture Product ID, the fake `api.github.test` origin, and an
+in-memory mocked HTTP function. This keeps fixture execution network-free on
+both developer machines and CI. Exact-head Blacksmith Windows PR run
+[48236930514](https://github.com/Snidget-lab/releases/actions/runs/48236930514)
+passed on coordinator commit `b130f6246856f88b0eb178c0cfc993c3b6d00b98`,
+including the Rust signer tests, archive-index signature checks, buyer-only
+publisher fixtures, workflow contract checks, and existing package fixtures.
+The production workflow and publisher have not been dispatched. Public release
+App credentials `HEAT3_PUBLIC_RELEASE_APP_CLIENT_ID` and
 `HEAT3_PUBLIC_RELEASE_APP_PRIVATE_KEY` are still required in the protected
 `production-publish` environment. The independent reviewer and approved
 production trust inputs are also unresolved. No public tag, release, or buyer
