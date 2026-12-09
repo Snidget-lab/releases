@@ -12,7 +12,7 @@ $jobs = @(
     [pscustomobject]@{ name = 'release-sign'; status = 'completed'; conclusion = 'skipped' }
     [pscustomobject]@{ name = 'publish-buyer-release'; status = 'completed'; conclusion = 'skipped' }
 )
-$candidateArtifactName = "heat3-private-source-candidate-$sha"
+$candidateArtifactName = "heat3-private-source-candidate-$sha-run-987654321-attempt-1"
 $state = [pscustomobject]@{
     repository = [pscustomobject]@{ full_name = 'Snidget-lab/heat-toolkit'; private = $true; default_branch = 'main' }
     main_branch = [pscustomobject]@{ name = 'main'; commit = [pscustomobject]@{ sha = $sha }; protected = $false }
@@ -61,7 +61,7 @@ $state = [pscustomobject]@{
     artifacts = @([pscustomobject]@{
         id = 135792468; name = $candidateArtifactName; expired = $false
         size_in_bytes = 4096; digest = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-        workflow_run = [pscustomobject]@{ id = 987654321; head_sha = $sha; head_branch = 'main'; run_attempt = 1 }
+        workflow_run = [pscustomobject]@{ id = 987654321; head_sha = $sha; head_branch = 'main' }
     })
 }
 
@@ -161,7 +161,8 @@ Test-Rejected 'candidate artifact is missing' { param($x) $x.artifacts = @() }
 Test-Rejected 'candidate artifact is duplicated' { param($x) $x.artifacts = @($x.artifacts[0], $x.artifacts[0]) }
 Test-Rejected 'candidate artifact belongs to another run' { param($x) $x.artifacts[0].workflow_run.id = 987654322 }
 Test-Rejected 'candidate artifact belongs to another commit' { param($x) $x.artifacts[0].workflow_run.head_sha = ('f' * 40) }
-Test-Rejected 'candidate artifact belongs to another attempt' { param($x) $x.artifacts[0].workflow_run.run_attempt = 2 }
+Test-Rejected 'candidate artifact exposes a mismatched attempt' { param($x) $x.artifacts[0].workflow_run | Add-Member -NotePropertyName run_attempt -NotePropertyValue 2 -Force }
+Test-Rejected 'candidate artifact name belongs to another attempt' { param($x) $x.artifacts[0].name = "heat3-private-source-candidate-$sha-run-987654321-attempt-2" }
 Test-Rejected 'candidate artifact has no GitHub digest' { param($x) $x.artifacts[0].digest = '' }
 Test-Rejected 'candidate artifact exceeds the size limit' { param($x) $x.artifacts[0].size_in_bytes = 1073741825 }
 Test-Rejected 'candidate artifact expired' { param($x) $x.artifacts[0].expired = $true }
@@ -176,4 +177,4 @@ Test-Rejected 'newer exact-SHA main run failed' {
 }
 Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 33 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 34 fail-closed cases).'

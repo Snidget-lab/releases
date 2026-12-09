@@ -174,7 +174,693 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
         }
     }
 
-    $expectedArtifactName = "heat3-private-source-candidate-$Sha"
+    if ([string]$run.id -cnotmatch '^[1-9][0-9]{0,18}
+    $matchingArtifacts = @($State.artifacts | Where-Object { $_.name -ceq $expectedArtifactName })
+    if ($matchingArtifacts.Count -ne 1) {
+        throw 'The exact source run must contain exactly one SHA-scoped private candidate artifact.'
+    }
+    $artifact = $matchingArtifacts[0]
+    if ($artifact.expired -ne $false -or [long]$artifact.id -le 0 -or
+        [long]$artifact.size_in_bytes -le 0 -or [long]$artifact.size_in_bytes -gt 1073741824 -or
+        [string]$artifact.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        [long]$artifact.workflow_run.id -ne [long]$run.id -or
+        [string]$artifact.workflow_run.head_sha -cne $Sha -or
+        [string]$artifact.workflow_run.head_branch -cne 'main' -or
+        ($artifact.workflow_run.PSObject.Properties.Name -contains 'run_attempt' -and
+            ([string]$artifact.workflow_run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}) {
+        throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run, attempt and SHA.'
+    }
+
+    Write-Host 'Source release admission and exact artifact: PASS. No-Team compensating control; not native branch protection.'
+    return [pscustomobject]@{
+        SourceSha = $Sha
+        SourceRunId = [string]$run.id
+        SourceRunAttempt = [string]$run.run_attempt
+        ArchiveDate = $archiveDate
+        ArtifactId = [string]$artifact.id
+        ArtifactName = [string]$artifact.name
+        ArtifactDigest = [string]$artifact.digest
+        SourcePullRequestNumber = [string]$pullRequestAdmission.PullRequestNumber
+        SourcePullRequestHeadSha = [string]$pullRequestAdmission.PullRequestHeadSha
+        IndependentReviewer = [string]$pullRequestAdmission.IndependentReviewer
+    }
+}
+
+if ($FixtureState) {
+    Assert-SourceEligibility -State $FixtureState -Sha $SourceSha
+    return
+}
+
+if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+    throw 'A repository-scoped read token is required to inspect private source and CI state.'
+}
+$headers = @{
+    Accept = 'application/vnd.github+json'
+    'X-GitHub-Api-Version' = '2022-11-28'
+    Authorization = "Bearer $env:GITHUB_TOKEN"
+}
+$root = $ApiRoot.TrimEnd('/')
+function Get-GitHubJson([string]$Path) {
+    try {
+        return Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $headers
+    } catch {
+        throw "A required GitHub source API read failed for '$Path'; release admission is closed."
+    }
+}
+function Get-GitHubPages([string]$Path) {
+    $items = [Collections.Generic.List[object]]::new()
+    for ($page = 1; $page -le 100; $page++) {
+        $response = Get-GitHubJson "$Path?per_page=100&page=$page"
+        $pageItems = @($response | Where-Object { $null -ne $_ })
+        foreach ($item in $pageItems) { $items.Add($item) }
+        if ($pageItems.Count -lt 100) { return @($items.ToArray()) }
+    }
+    throw "GitHub pagination exceeded the safe limit for '$Path'."
+}
+
+$repositoryState = Get-GitHubJson "repos/$Repository"
+$defaultBranch = [string]$repositoryState.default_branch
+if ($defaultBranch -cne 'main') { throw 'Private source default branch must remain main.' }
+$branchState = Get-GitHubJson "repos/$Repository/branches/$([Uri]::EscapeDataString($defaultBranch))"
+$defaultBranchSha = [string]$branchState.commit.sha
+if (-not $SourceSha) { $SourceSha = $defaultBranchSha }
+if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') { throw 'The requested source SHA is not a full lowercase commit ID.' }
+$encodedSha = [Uri]::EscapeDataString($SourceSha)
+
+$sourceCommit = Get-GitHubJson "repos/$Repository/commits/$encodedSha"
+$metadataResponse = Get-GitHubJson "repos/$Repository/contents/tools/release/installer-product-metadata.json?ref=$encodedSha"
+if ($metadataResponse.encoding -cne 'base64' -or [string]::IsNullOrWhiteSpace([string]$metadataResponse.content)) {
+    throw 'Source installer metadata could not be read as canonical base64 content.'
+}
+$metadataText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$metadataResponse.content))
+$metadata = $metadataText | ConvertFrom-Json -ErrorAction Stop
+$updateDestination = [string]$metadata.products.buyer.release.updateDestination
+
+$associatedPulls = Get-GitHubPages "repos/$Repository/commits/$encodedSha/pulls"
+$pullRequestAdmissions = [Collections.Generic.List[object]]::new()
+foreach ($association in $associatedPulls) {
+    if ([int]$association.number -le 0) { throw 'GitHub returned an inconclusive commit-to-pull-request association.' }
+    $pull = Get-GitHubJson "repos/$Repository/pulls/$($association.number)"
+    if ($pull.state -cne 'closed' -or -not $pull.merged_at -or $pull.base.ref -cne 'main') { continue }
+    $headSha = [string]$pull.head.sha
+    if ($headSha -cnotmatch '^[0-9a-f]{40}$') { throw 'Merged source PR has no full current head SHA.' }
+    $headCommit = Get-GitHubJson "repos/$Repository/commits/$([Uri]::EscapeDataString($headSha))"
+    $reviews = Get-GitHubPages "repos/$Repository/pulls/$($association.number)/reviews"
+    $pullRequestAdmissions.Add([pscustomobject]@{
+        pull_request = $pull
+        head_commit = $headCommit
+        reviews = @($reviews)
+    })
+}
+
+$runsResponse = Get-GitHubJson "repos/$Repository/actions/runs?head_sha=$encodedSha&event=push&per_page=100"
+$workflowRuns = @($runsResponse.workflow_runs)
+$matchingRuns = @($workflowRuns | Where-Object {
+    $_.head_sha -ceq $SourceSha -and $_.head_branch -ceq 'main' -and
+    $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
+} | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
+if ($matchingRuns.Count -eq 0) { throw 'No exact-SHA push run of the canonical source workflow exists on main.' }
+$run = $matchingRuns[0]
+$jobsResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/jobs?per_page=100"
+$artifactResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100"
+$artifacts = [Collections.Generic.List[object]]::new()
+foreach ($artifact in @($artifactResponse.artifacts)) { $artifacts.Add($artifact) }
+$expectedArtifactCount = [int]$artifactResponse.total_count
+$page = 2
+while ($artifacts.Count -lt $expectedArtifactCount -and $page -le 100) {
+    $nextPage = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100&page=$page"
+    foreach ($artifact in @($nextPage.artifacts)) { $artifacts.Add($artifact) }
+    if (@($nextPage.artifacts).Count -eq 0) { throw 'GitHub returned an incomplete source artifact listing.' }
+    $page++
+}
+if ($artifacts.Count -lt $expectedArtifactCount) { throw 'Source run has too many artifacts to inspect safely.' }
+
+$state = [pscustomobject]@{
+    repository = $repositoryState
+    main_branch = $branchState
+    default_branch_sha = $defaultBranchSha
+    source_commit = $sourceCommit
+    source_metadata = [pscustomobject]@{ update_destination = $updateDestination }
+    buyer_feed = [pscustomobject]@{
+        repository_name = $BuyerFeedRepository
+        repository_full_name = "Snidget-lab/$BuyerFeedRepository"
+        url = $BuyerFeedUrl
+    }
+    workflow_actor = [string]$env:GITHUB_ACTOR
+    associated_pull_requests = @($pullRequestAdmissions.ToArray())
+    workflow_runs = $workflowRuns
+    jobs = @($jobsResponse.jobs)
+    artifacts = @($artifacts.ToArray())
+}
+Assert-SourceEligibility -State $state -Sha $SourceSha
+ -or [string]$run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}
+    $matchingArtifacts = @($State.artifacts | Where-Object { $_.name -ceq $expectedArtifactName })
+    if ($matchingArtifacts.Count -ne 1) {
+        throw 'The exact source run must contain exactly one SHA-scoped private candidate artifact.'
+    }
+    $artifact = $matchingArtifacts[0]
+    if ($artifact.expired -ne $false -or [long]$artifact.id -le 0 -or
+        [long]$artifact.size_in_bytes -le 0 -or [long]$artifact.size_in_bytes -gt 1073741824 -or
+        [string]$artifact.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        [long]$artifact.workflow_run.id -ne [long]$run.id -or
+        [string]$artifact.workflow_run.head_sha -cne $Sha -or
+        [string]$artifact.workflow_run.head_branch -cne 'main' -or
+        ($artifact.workflow_run.run_attempt -and [int]$artifact.workflow_run.run_attempt -ne [int]$run.run_attempt)) {
+        throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run, attempt and SHA.'
+    }
+
+    Write-Host 'Source release admission and exact artifact: PASS. No-Team compensating control; not native branch protection.'
+    return [pscustomobject]@{
+        SourceSha = $Sha
+        SourceRunId = [string]$run.id
+        SourceRunAttempt = [string]$run.run_attempt
+        ArchiveDate = $archiveDate
+        ArtifactId = [string]$artifact.id
+        ArtifactName = [string]$artifact.name
+        ArtifactDigest = [string]$artifact.digest
+        SourcePullRequestNumber = [string]$pullRequestAdmission.PullRequestNumber
+        SourcePullRequestHeadSha = [string]$pullRequestAdmission.PullRequestHeadSha
+        IndependentReviewer = [string]$pullRequestAdmission.IndependentReviewer
+    }
+}
+
+if ($FixtureState) {
+    Assert-SourceEligibility -State $FixtureState -Sha $SourceSha
+    return
+}
+
+if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+    throw 'A repository-scoped read token is required to inspect private source and CI state.'
+}
+$headers = @{
+    Accept = 'application/vnd.github+json'
+    'X-GitHub-Api-Version' = '2022-11-28'
+    Authorization = "Bearer $env:GITHUB_TOKEN"
+}
+$root = $ApiRoot.TrimEnd('/')
+function Get-GitHubJson([string]$Path) {
+    try {
+        return Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $headers
+    } catch {
+        throw "A required GitHub source API read failed for '$Path'; release admission is closed."
+    }
+}
+function Get-GitHubPages([string]$Path) {
+    $items = [Collections.Generic.List[object]]::new()
+    for ($page = 1; $page -le 100; $page++) {
+        $response = Get-GitHubJson "$Path?per_page=100&page=$page"
+        $pageItems = @($response | Where-Object { $null -ne $_ })
+        foreach ($item in $pageItems) { $items.Add($item) }
+        if ($pageItems.Count -lt 100) { return @($items.ToArray()) }
+    }
+    throw "GitHub pagination exceeded the safe limit for '$Path'."
+}
+
+$repositoryState = Get-GitHubJson "repos/$Repository"
+$defaultBranch = [string]$repositoryState.default_branch
+if ($defaultBranch -cne 'main') { throw 'Private source default branch must remain main.' }
+$branchState = Get-GitHubJson "repos/$Repository/branches/$([Uri]::EscapeDataString($defaultBranch))"
+$defaultBranchSha = [string]$branchState.commit.sha
+if (-not $SourceSha) { $SourceSha = $defaultBranchSha }
+if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') { throw 'The requested source SHA is not a full lowercase commit ID.' }
+$encodedSha = [Uri]::EscapeDataString($SourceSha)
+
+$sourceCommit = Get-GitHubJson "repos/$Repository/commits/$encodedSha"
+$metadataResponse = Get-GitHubJson "repos/$Repository/contents/tools/release/installer-product-metadata.json?ref=$encodedSha"
+if ($metadataResponse.encoding -cne 'base64' -or [string]::IsNullOrWhiteSpace([string]$metadataResponse.content)) {
+    throw 'Source installer metadata could not be read as canonical base64 content.'
+}
+$metadataText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$metadataResponse.content))
+$metadata = $metadataText | ConvertFrom-Json -ErrorAction Stop
+$updateDestination = [string]$metadata.products.buyer.release.updateDestination
+
+$associatedPulls = Get-GitHubPages "repos/$Repository/commits/$encodedSha/pulls"
+$pullRequestAdmissions = [Collections.Generic.List[object]]::new()
+foreach ($association in $associatedPulls) {
+    if ([int]$association.number -le 0) { throw 'GitHub returned an inconclusive commit-to-pull-request association.' }
+    $pull = Get-GitHubJson "repos/$Repository/pulls/$($association.number)"
+    if ($pull.state -cne 'closed' -or -not $pull.merged_at -or $pull.base.ref -cne 'main') { continue }
+    $headSha = [string]$pull.head.sha
+    if ($headSha -cnotmatch '^[0-9a-f]{40}$') { throw 'Merged source PR has no full current head SHA.' }
+    $headCommit = Get-GitHubJson "repos/$Repository/commits/$([Uri]::EscapeDataString($headSha))"
+    $reviews = Get-GitHubPages "repos/$Repository/pulls/$($association.number)/reviews"
+    $pullRequestAdmissions.Add([pscustomobject]@{
+        pull_request = $pull
+        head_commit = $headCommit
+        reviews = @($reviews)
+    })
+}
+
+$runsResponse = Get-GitHubJson "repos/$Repository/actions/runs?head_sha=$encodedSha&event=push&per_page=100"
+$workflowRuns = @($runsResponse.workflow_runs)
+$matchingRuns = @($workflowRuns | Where-Object {
+    $_.head_sha -ceq $SourceSha -and $_.head_branch -ceq 'main' -and
+    $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
+} | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
+if ($matchingRuns.Count -eq 0) { throw 'No exact-SHA push run of the canonical source workflow exists on main.' }
+$run = $matchingRuns[0]
+$jobsResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/jobs?per_page=100"
+$artifactResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100"
+$artifacts = [Collections.Generic.List[object]]::new()
+foreach ($artifact in @($artifactResponse.artifacts)) { $artifacts.Add($artifact) }
+$expectedArtifactCount = [int]$artifactResponse.total_count
+$page = 2
+while ($artifacts.Count -lt $expectedArtifactCount -and $page -le 100) {
+    $nextPage = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100&page=$page"
+    foreach ($artifact in @($nextPage.artifacts)) { $artifacts.Add($artifact) }
+    if (@($nextPage.artifacts).Count -eq 0) { throw 'GitHub returned an incomplete source artifact listing.' }
+    $page++
+}
+if ($artifacts.Count -lt $expectedArtifactCount) { throw 'Source run has too many artifacts to inspect safely.' }
+
+$state = [pscustomobject]@{
+    repository = $repositoryState
+    main_branch = $branchState
+    default_branch_sha = $defaultBranchSha
+    source_commit = $sourceCommit
+    source_metadata = [pscustomobject]@{ update_destination = $updateDestination }
+    buyer_feed = [pscustomobject]@{
+        repository_name = $BuyerFeedRepository
+        repository_full_name = "Snidget-lab/$BuyerFeedRepository"
+        url = $BuyerFeedUrl
+    }
+    workflow_actor = [string]$env:GITHUB_ACTOR
+    associated_pull_requests = @($pullRequestAdmissions.ToArray())
+    workflow_runs = $workflowRuns
+    jobs = @($jobsResponse.jobs)
+    artifacts = @($artifacts.ToArray())
+}
+Assert-SourceEligibility -State $state -Sha $SourceSha
+) {
+        throw 'The exact source run ID or attempt is missing or noncanonical.'
+    }
+    $expectedArtifactName = "heat3-private-source-candidate-$Sha-run-$($run.id)-attempt-$($run.run_attempt)"
+    $matchingArtifacts = @($State.artifacts | Where-Object { $_.name -ceq $expectedArtifactName })
+    if ($matchingArtifacts.Count -ne 1) {
+        throw 'The exact source run must contain exactly one SHA-scoped private candidate artifact.'
+    }
+    $artifact = $matchingArtifacts[0]
+    if ($artifact.expired -ne $false -or [long]$artifact.id -le 0 -or
+        [long]$artifact.size_in_bytes -le 0 -or [long]$artifact.size_in_bytes -gt 1073741824 -or
+        [string]$artifact.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        [long]$artifact.workflow_run.id -ne [long]$run.id -or
+        [string]$artifact.workflow_run.head_sha -cne $Sha -or
+        [string]$artifact.workflow_run.head_branch -cne 'main' -or
+        ($artifact.workflow_run.run_attempt -and [int]$artifact.workflow_run.run_attempt -ne [int]$run.run_attempt)) {
+        throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run, attempt and SHA.'
+    }
+
+    Write-Host 'Source release admission and exact artifact: PASS. No-Team compensating control; not native branch protection.'
+    return [pscustomobject]@{
+        SourceSha = $Sha
+        SourceRunId = [string]$run.id
+        SourceRunAttempt = [string]$run.run_attempt
+        ArchiveDate = $archiveDate
+        ArtifactId = [string]$artifact.id
+        ArtifactName = [string]$artifact.name
+        ArtifactDigest = [string]$artifact.digest
+        SourcePullRequestNumber = [string]$pullRequestAdmission.PullRequestNumber
+        SourcePullRequestHeadSha = [string]$pullRequestAdmission.PullRequestHeadSha
+        IndependentReviewer = [string]$pullRequestAdmission.IndependentReviewer
+    }
+}
+
+if ($FixtureState) {
+    Assert-SourceEligibility -State $FixtureState -Sha $SourceSha
+    return
+}
+
+if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+    throw 'A repository-scoped read token is required to inspect private source and CI state.'
+}
+$headers = @{
+    Accept = 'application/vnd.github+json'
+    'X-GitHub-Api-Version' = '2022-11-28'
+    Authorization = "Bearer $env:GITHUB_TOKEN"
+}
+$root = $ApiRoot.TrimEnd('/')
+function Get-GitHubJson([string]$Path) {
+    try {
+        return Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $headers
+    } catch {
+        throw "A required GitHub source API read failed for '$Path'; release admission is closed."
+    }
+}
+function Get-GitHubPages([string]$Path) {
+    $items = [Collections.Generic.List[object]]::new()
+    for ($page = 1; $page -le 100; $page++) {
+        $response = Get-GitHubJson "$Path?per_page=100&page=$page"
+        $pageItems = @($response | Where-Object { $null -ne $_ })
+        foreach ($item in $pageItems) { $items.Add($item) }
+        if ($pageItems.Count -lt 100) { return @($items.ToArray()) }
+    }
+    throw "GitHub pagination exceeded the safe limit for '$Path'."
+}
+
+$repositoryState = Get-GitHubJson "repos/$Repository"
+$defaultBranch = [string]$repositoryState.default_branch
+if ($defaultBranch -cne 'main') { throw 'Private source default branch must remain main.' }
+$branchState = Get-GitHubJson "repos/$Repository/branches/$([Uri]::EscapeDataString($defaultBranch))"
+$defaultBranchSha = [string]$branchState.commit.sha
+if (-not $SourceSha) { $SourceSha = $defaultBranchSha }
+if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') { throw 'The requested source SHA is not a full lowercase commit ID.' }
+$encodedSha = [Uri]::EscapeDataString($SourceSha)
+
+$sourceCommit = Get-GitHubJson "repos/$Repository/commits/$encodedSha"
+$metadataResponse = Get-GitHubJson "repos/$Repository/contents/tools/release/installer-product-metadata.json?ref=$encodedSha"
+if ($metadataResponse.encoding -cne 'base64' -or [string]::IsNullOrWhiteSpace([string]$metadataResponse.content)) {
+    throw 'Source installer metadata could not be read as canonical base64 content.'
+}
+$metadataText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$metadataResponse.content))
+$metadata = $metadataText | ConvertFrom-Json -ErrorAction Stop
+$updateDestination = [string]$metadata.products.buyer.release.updateDestination
+
+$associatedPulls = Get-GitHubPages "repos/$Repository/commits/$encodedSha/pulls"
+$pullRequestAdmissions = [Collections.Generic.List[object]]::new()
+foreach ($association in $associatedPulls) {
+    if ([int]$association.number -le 0) { throw 'GitHub returned an inconclusive commit-to-pull-request association.' }
+    $pull = Get-GitHubJson "repos/$Repository/pulls/$($association.number)"
+    if ($pull.state -cne 'closed' -or -not $pull.merged_at -or $pull.base.ref -cne 'main') { continue }
+    $headSha = [string]$pull.head.sha
+    if ($headSha -cnotmatch '^[0-9a-f]{40}$') { throw 'Merged source PR has no full current head SHA.' }
+    $headCommit = Get-GitHubJson "repos/$Repository/commits/$([Uri]::EscapeDataString($headSha))"
+    $reviews = Get-GitHubPages "repos/$Repository/pulls/$($association.number)/reviews"
+    $pullRequestAdmissions.Add([pscustomobject]@{
+        pull_request = $pull
+        head_commit = $headCommit
+        reviews = @($reviews)
+    })
+}
+
+$runsResponse = Get-GitHubJson "repos/$Repository/actions/runs?head_sha=$encodedSha&event=push&per_page=100"
+$workflowRuns = @($runsResponse.workflow_runs)
+$matchingRuns = @($workflowRuns | Where-Object {
+    $_.head_sha -ceq $SourceSha -and $_.head_branch -ceq 'main' -and
+    $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
+} | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
+if ($matchingRuns.Count -eq 0) { throw 'No exact-SHA push run of the canonical source workflow exists on main.' }
+$run = $matchingRuns[0]
+$jobsResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/jobs?per_page=100"
+$artifactResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100"
+$artifacts = [Collections.Generic.List[object]]::new()
+foreach ($artifact in @($artifactResponse.artifacts)) { $artifacts.Add($artifact) }
+$expectedArtifactCount = [int]$artifactResponse.total_count
+$page = 2
+while ($artifacts.Count -lt $expectedArtifactCount -and $page -le 100) {
+    $nextPage = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100&page=$page"
+    foreach ($artifact in @($nextPage.artifacts)) { $artifacts.Add($artifact) }
+    if (@($nextPage.artifacts).Count -eq 0) { throw 'GitHub returned an incomplete source artifact listing.' }
+    $page++
+}
+if ($artifacts.Count -lt $expectedArtifactCount) { throw 'Source run has too many artifacts to inspect safely.' }
+
+$state = [pscustomobject]@{
+    repository = $repositoryState
+    main_branch = $branchState
+    default_branch_sha = $defaultBranchSha
+    source_commit = $sourceCommit
+    source_metadata = [pscustomobject]@{ update_destination = $updateDestination }
+    buyer_feed = [pscustomobject]@{
+        repository_name = $BuyerFeedRepository
+        repository_full_name = "Snidget-lab/$BuyerFeedRepository"
+        url = $BuyerFeedUrl
+    }
+    workflow_actor = [string]$env:GITHUB_ACTOR
+    associated_pull_requests = @($pullRequestAdmissions.ToArray())
+    workflow_runs = $workflowRuns
+    jobs = @($jobsResponse.jobs)
+    artifacts = @($artifacts.ToArray())
+}
+Assert-SourceEligibility -State $state -Sha $SourceSha
+ -or
+                [int]$artifact.workflow_run.run_attempt -ne [int]$run.run_attempt))) {
+        throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run, attempt and SHA.'
+    }
+
+    Write-Host 'Source release admission and exact artifact: PASS. No-Team compensating control; not native branch protection.'
+    return [pscustomobject]@{
+        SourceSha = $Sha
+        SourceRunId = [string]$run.id
+        SourceRunAttempt = [string]$run.run_attempt
+        ArchiveDate = $archiveDate
+        ArtifactId = [string]$artifact.id
+        ArtifactName = [string]$artifact.name
+        ArtifactDigest = [string]$artifact.digest
+        SourcePullRequestNumber = [string]$pullRequestAdmission.PullRequestNumber
+        SourcePullRequestHeadSha = [string]$pullRequestAdmission.PullRequestHeadSha
+        IndependentReviewer = [string]$pullRequestAdmission.IndependentReviewer
+    }
+}
+
+if ($FixtureState) {
+    Assert-SourceEligibility -State $FixtureState -Sha $SourceSha
+    return
+}
+
+if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+    throw 'A repository-scoped read token is required to inspect private source and CI state.'
+}
+$headers = @{
+    Accept = 'application/vnd.github+json'
+    'X-GitHub-Api-Version' = '2022-11-28'
+    Authorization = "Bearer $env:GITHUB_TOKEN"
+}
+$root = $ApiRoot.TrimEnd('/')
+function Get-GitHubJson([string]$Path) {
+    try {
+        return Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $headers
+    } catch {
+        throw "A required GitHub source API read failed for '$Path'; release admission is closed."
+    }
+}
+function Get-GitHubPages([string]$Path) {
+    $items = [Collections.Generic.List[object]]::new()
+    for ($page = 1; $page -le 100; $page++) {
+        $response = Get-GitHubJson "$Path?per_page=100&page=$page"
+        $pageItems = @($response | Where-Object { $null -ne $_ })
+        foreach ($item in $pageItems) { $items.Add($item) }
+        if ($pageItems.Count -lt 100) { return @($items.ToArray()) }
+    }
+    throw "GitHub pagination exceeded the safe limit for '$Path'."
+}
+
+$repositoryState = Get-GitHubJson "repos/$Repository"
+$defaultBranch = [string]$repositoryState.default_branch
+if ($defaultBranch -cne 'main') { throw 'Private source default branch must remain main.' }
+$branchState = Get-GitHubJson "repos/$Repository/branches/$([Uri]::EscapeDataString($defaultBranch))"
+$defaultBranchSha = [string]$branchState.commit.sha
+if (-not $SourceSha) { $SourceSha = $defaultBranchSha }
+if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') { throw 'The requested source SHA is not a full lowercase commit ID.' }
+$encodedSha = [Uri]::EscapeDataString($SourceSha)
+
+$sourceCommit = Get-GitHubJson "repos/$Repository/commits/$encodedSha"
+$metadataResponse = Get-GitHubJson "repos/$Repository/contents/tools/release/installer-product-metadata.json?ref=$encodedSha"
+if ($metadataResponse.encoding -cne 'base64' -or [string]::IsNullOrWhiteSpace([string]$metadataResponse.content)) {
+    throw 'Source installer metadata could not be read as canonical base64 content.'
+}
+$metadataText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$metadataResponse.content))
+$metadata = $metadataText | ConvertFrom-Json -ErrorAction Stop
+$updateDestination = [string]$metadata.products.buyer.release.updateDestination
+
+$associatedPulls = Get-GitHubPages "repos/$Repository/commits/$encodedSha/pulls"
+$pullRequestAdmissions = [Collections.Generic.List[object]]::new()
+foreach ($association in $associatedPulls) {
+    if ([int]$association.number -le 0) { throw 'GitHub returned an inconclusive commit-to-pull-request association.' }
+    $pull = Get-GitHubJson "repos/$Repository/pulls/$($association.number)"
+    if ($pull.state -cne 'closed' -or -not $pull.merged_at -or $pull.base.ref -cne 'main') { continue }
+    $headSha = [string]$pull.head.sha
+    if ($headSha -cnotmatch '^[0-9a-f]{40}$') { throw 'Merged source PR has no full current head SHA.' }
+    $headCommit = Get-GitHubJson "repos/$Repository/commits/$([Uri]::EscapeDataString($headSha))"
+    $reviews = Get-GitHubPages "repos/$Repository/pulls/$($association.number)/reviews"
+    $pullRequestAdmissions.Add([pscustomobject]@{
+        pull_request = $pull
+        head_commit = $headCommit
+        reviews = @($reviews)
+    })
+}
+
+$runsResponse = Get-GitHubJson "repos/$Repository/actions/runs?head_sha=$encodedSha&event=push&per_page=100"
+$workflowRuns = @($runsResponse.workflow_runs)
+$matchingRuns = @($workflowRuns | Where-Object {
+    $_.head_sha -ceq $SourceSha -and $_.head_branch -ceq 'main' -and
+    $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
+} | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
+if ($matchingRuns.Count -eq 0) { throw 'No exact-SHA push run of the canonical source workflow exists on main.' }
+$run = $matchingRuns[0]
+$jobsResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/jobs?per_page=100"
+$artifactResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100"
+$artifacts = [Collections.Generic.List[object]]::new()
+foreach ($artifact in @($artifactResponse.artifacts)) { $artifacts.Add($artifact) }
+$expectedArtifactCount = [int]$artifactResponse.total_count
+$page = 2
+while ($artifacts.Count -lt $expectedArtifactCount -and $page -le 100) {
+    $nextPage = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100&page=$page"
+    foreach ($artifact in @($nextPage.artifacts)) { $artifacts.Add($artifact) }
+    if (@($nextPage.artifacts).Count -eq 0) { throw 'GitHub returned an incomplete source artifact listing.' }
+    $page++
+}
+if ($artifacts.Count -lt $expectedArtifactCount) { throw 'Source run has too many artifacts to inspect safely.' }
+
+$state = [pscustomobject]@{
+    repository = $repositoryState
+    main_branch = $branchState
+    default_branch_sha = $defaultBranchSha
+    source_commit = $sourceCommit
+    source_metadata = [pscustomobject]@{ update_destination = $updateDestination }
+    buyer_feed = [pscustomobject]@{
+        repository_name = $BuyerFeedRepository
+        repository_full_name = "Snidget-lab/$BuyerFeedRepository"
+        url = $BuyerFeedUrl
+    }
+    workflow_actor = [string]$env:GITHUB_ACTOR
+    associated_pull_requests = @($pullRequestAdmissions.ToArray())
+    workflow_runs = $workflowRuns
+    jobs = @($jobsResponse.jobs)
+    artifacts = @($artifacts.ToArray())
+}
+Assert-SourceEligibility -State $state -Sha $SourceSha
+ -or [string]$run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}
+    $matchingArtifacts = @($State.artifacts | Where-Object { $_.name -ceq $expectedArtifactName })
+    if ($matchingArtifacts.Count -ne 1) {
+        throw 'The exact source run must contain exactly one SHA-scoped private candidate artifact.'
+    }
+    $artifact = $matchingArtifacts[0]
+    if ($artifact.expired -ne $false -or [long]$artifact.id -le 0 -or
+        [long]$artifact.size_in_bytes -le 0 -or [long]$artifact.size_in_bytes -gt 1073741824 -or
+        [string]$artifact.digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        [long]$artifact.workflow_run.id -ne [long]$run.id -or
+        [string]$artifact.workflow_run.head_sha -cne $Sha -or
+        [string]$artifact.workflow_run.head_branch -cne 'main' -or
+        ($artifact.workflow_run.run_attempt -and [int]$artifact.workflow_run.run_attempt -ne [int]$run.run_attempt)) {
+        throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run, attempt and SHA.'
+    }
+
+    Write-Host 'Source release admission and exact artifact: PASS. No-Team compensating control; not native branch protection.'
+    return [pscustomobject]@{
+        SourceSha = $Sha
+        SourceRunId = [string]$run.id
+        SourceRunAttempt = [string]$run.run_attempt
+        ArchiveDate = $archiveDate
+        ArtifactId = [string]$artifact.id
+        ArtifactName = [string]$artifact.name
+        ArtifactDigest = [string]$artifact.digest
+        SourcePullRequestNumber = [string]$pullRequestAdmission.PullRequestNumber
+        SourcePullRequestHeadSha = [string]$pullRequestAdmission.PullRequestHeadSha
+        IndependentReviewer = [string]$pullRequestAdmission.IndependentReviewer
+    }
+}
+
+if ($FixtureState) {
+    Assert-SourceEligibility -State $FixtureState -Sha $SourceSha
+    return
+}
+
+if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
+    throw 'A repository-scoped read token is required to inspect private source and CI state.'
+}
+$headers = @{
+    Accept = 'application/vnd.github+json'
+    'X-GitHub-Api-Version' = '2022-11-28'
+    Authorization = "Bearer $env:GITHUB_TOKEN"
+}
+$root = $ApiRoot.TrimEnd('/')
+function Get-GitHubJson([string]$Path) {
+    try {
+        return Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $headers
+    } catch {
+        throw "A required GitHub source API read failed for '$Path'; release admission is closed."
+    }
+}
+function Get-GitHubPages([string]$Path) {
+    $items = [Collections.Generic.List[object]]::new()
+    for ($page = 1; $page -le 100; $page++) {
+        $response = Get-GitHubJson "$Path?per_page=100&page=$page"
+        $pageItems = @($response | Where-Object { $null -ne $_ })
+        foreach ($item in $pageItems) { $items.Add($item) }
+        if ($pageItems.Count -lt 100) { return @($items.ToArray()) }
+    }
+    throw "GitHub pagination exceeded the safe limit for '$Path'."
+}
+
+$repositoryState = Get-GitHubJson "repos/$Repository"
+$defaultBranch = [string]$repositoryState.default_branch
+if ($defaultBranch -cne 'main') { throw 'Private source default branch must remain main.' }
+$branchState = Get-GitHubJson "repos/$Repository/branches/$([Uri]::EscapeDataString($defaultBranch))"
+$defaultBranchSha = [string]$branchState.commit.sha
+if (-not $SourceSha) { $SourceSha = $defaultBranchSha }
+if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') { throw 'The requested source SHA is not a full lowercase commit ID.' }
+$encodedSha = [Uri]::EscapeDataString($SourceSha)
+
+$sourceCommit = Get-GitHubJson "repos/$Repository/commits/$encodedSha"
+$metadataResponse = Get-GitHubJson "repos/$Repository/contents/tools/release/installer-product-metadata.json?ref=$encodedSha"
+if ($metadataResponse.encoding -cne 'base64' -or [string]::IsNullOrWhiteSpace([string]$metadataResponse.content)) {
+    throw 'Source installer metadata could not be read as canonical base64 content.'
+}
+$metadataText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$metadataResponse.content))
+$metadata = $metadataText | ConvertFrom-Json -ErrorAction Stop
+$updateDestination = [string]$metadata.products.buyer.release.updateDestination
+
+$associatedPulls = Get-GitHubPages "repos/$Repository/commits/$encodedSha/pulls"
+$pullRequestAdmissions = [Collections.Generic.List[object]]::new()
+foreach ($association in $associatedPulls) {
+    if ([int]$association.number -le 0) { throw 'GitHub returned an inconclusive commit-to-pull-request association.' }
+    $pull = Get-GitHubJson "repos/$Repository/pulls/$($association.number)"
+    if ($pull.state -cne 'closed' -or -not $pull.merged_at -or $pull.base.ref -cne 'main') { continue }
+    $headSha = [string]$pull.head.sha
+    if ($headSha -cnotmatch '^[0-9a-f]{40}$') { throw 'Merged source PR has no full current head SHA.' }
+    $headCommit = Get-GitHubJson "repos/$Repository/commits/$([Uri]::EscapeDataString($headSha))"
+    $reviews = Get-GitHubPages "repos/$Repository/pulls/$($association.number)/reviews"
+    $pullRequestAdmissions.Add([pscustomobject]@{
+        pull_request = $pull
+        head_commit = $headCommit
+        reviews = @($reviews)
+    })
+}
+
+$runsResponse = Get-GitHubJson "repos/$Repository/actions/runs?head_sha=$encodedSha&event=push&per_page=100"
+$workflowRuns = @($runsResponse.workflow_runs)
+$matchingRuns = @($workflowRuns | Where-Object {
+    $_.head_sha -ceq $SourceSha -and $_.head_branch -ceq 'main' -and
+    $_.event -ceq 'push' -and $_.path -ceq '.github/workflows/rust.yml'
+} | Sort-Object -Property @{ Expression = { [long]$_.run_number }; Descending = $true }, @{ Expression = { [int]$_.run_attempt }; Descending = $true }, @{ Expression = { [string]$_.updated_at }; Descending = $true })
+if ($matchingRuns.Count -eq 0) { throw 'No exact-SHA push run of the canonical source workflow exists on main.' }
+$run = $matchingRuns[0]
+$jobsResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/jobs?per_page=100"
+$artifactResponse = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100"
+$artifacts = [Collections.Generic.List[object]]::new()
+foreach ($artifact in @($artifactResponse.artifacts)) { $artifacts.Add($artifact) }
+$expectedArtifactCount = [int]$artifactResponse.total_count
+$page = 2
+while ($artifacts.Count -lt $expectedArtifactCount -and $page -le 100) {
+    $nextPage = Get-GitHubJson "repos/$Repository/actions/runs/$($run.id)/artifacts?per_page=100&page=$page"
+    foreach ($artifact in @($nextPage.artifacts)) { $artifacts.Add($artifact) }
+    if (@($nextPage.artifacts).Count -eq 0) { throw 'GitHub returned an incomplete source artifact listing.' }
+    $page++
+}
+if ($artifacts.Count -lt $expectedArtifactCount) { throw 'Source run has too many artifacts to inspect safely.' }
+
+$state = [pscustomobject]@{
+    repository = $repositoryState
+    main_branch = $branchState
+    default_branch_sha = $defaultBranchSha
+    source_commit = $sourceCommit
+    source_metadata = [pscustomobject]@{ update_destination = $updateDestination }
+    buyer_feed = [pscustomobject]@{
+        repository_name = $BuyerFeedRepository
+        repository_full_name = "Snidget-lab/$BuyerFeedRepository"
+        url = $BuyerFeedUrl
+    }
+    workflow_actor = [string]$env:GITHUB_ACTOR
+    associated_pull_requests = @($pullRequestAdmissions.ToArray())
+    workflow_runs = $workflowRuns
+    jobs = @($jobsResponse.jobs)
+    artifacts = @($artifacts.ToArray())
+}
+Assert-SourceEligibility -State $state -Sha $SourceSha
+) {
+        throw 'The exact source run ID or attempt is missing or noncanonical.'
+    }
+    $expectedArtifactName = "heat3-private-source-candidate-$Sha-run-$($run.id)-attempt-$($run.run_attempt)"
     $matchingArtifacts = @($State.artifacts | Where-Object { $_.name -ceq $expectedArtifactName })
     if ($matchingArtifacts.Count -ne 1) {
         throw 'The exact source run must contain exactly one SHA-scoped private candidate artifact.'
