@@ -226,6 +226,7 @@ $archiveHttpMock = {
         $global:ArchiveMockState.BranchReads++
         $protected = $false
         if ($global:ArchiveMockState.Mode -ceq 'branch-protected') { $protected = $true }
+        if ($global:ArchiveMockState.Mode -ceq 'branch-unprotected-after-upload' -and $global:ArchiveMockState.BranchReads -eq 1) { $protected = $true }
         if ($global:ArchiveMockState.BranchReads -ge 2 -and $global:ArchiveMockState.Mode -ceq 'branch-unprotected-after-upload') { $protected = $false }
         return (& $global:ArchiveMockResponseBuilder 200 ([pscustomobject]@{
             name = 'main'
