@@ -109,15 +109,18 @@ buyer and seller PE fixtures. Local Rust 1.90 checks pass, and exact PR run
 passed on coordinator commit `9cd3a3ac634ce40061a85b8659920a191911ca58`.
 Production signing, packaging, and archive upload remain separate gates.
 
-Archive-index schema 2 now records the source run attempt, source artifact ID,
-and GitHub artifact digest alongside the source commit and run ID. The private
-archive validator rejects incomplete or malformed lineage before any network
-request. Exact PR run
-[48203154146](https://github.com/Snidget-lab/releases/actions/runs/48203154146)
-passed on coordinator commit `d8bd90031b6a7e36f48f4bc393b73fc214ee13f6`,
-including the Windows archive preparation and mocked uploader fixtures. These
-fixtures use synthetic package files and mocked HTTP; they do not prove a live
-source artifact, production package signatures, or private repository access.
+Archive-index schema 3 now records the source run attempt, source artifact ID,
+and GitHub artifact digest alongside the source commit and run ID. It also
+records the coordinator commit and source candidate-index digest. Coordinator
+provenance identifies a verified source candidate artifact; it does not claim
+that the coordinator checked out or built the source tree. The private archive
+validator rejects incomplete or malformed lineage before any network request. Exact PR run
+[48205212962](https://github.com/Snidget-lab/releases/actions/runs/48205212962)
+passed on coordinator commit `ff357b4d1faf8f518ff5be3afbb961d21ebc5fa0`,
+including the schema-3 archive preparation, schema-7 provenance checks, and
+mocked uploader fixtures on Windows. These fixtures use synthetic package
+files and mocked HTTP; they do not prove a live source artifact, production
+package signatures, or private repository access.
 
 `.github/workflows/heat3-production-sign.yml` currently stops at an
 approval-gated input revalidation on a fresh Blacksmith Windows runner. After
@@ -162,18 +165,21 @@ The buyer allowlist is one versioned MSI, one dated ZIP, the signed
 `update-manifest-v1.json`, `release-provenance.json`, and optional
 `SHA256SUMS`. The seller allowlist is its versioned MSI, dated ZIP,
 `release-provenance.json`, and optional `SHA256SUMS`; seller staging rejects
-the buyer update manifest. Both profiles must have schema-6 provenance for the
-same full SHA on `refs/heads/main`, canonical version, Windows x64 target,
-clean non-fixture source, the owner-approved license/update/artifact key
-fingerprints, and matching per-file digest and size records.
+the buyer update manifest. Both profiles must have schema-7 provenance for the
+same verified source artifact on `refs/heads/main`, matching source run and
+artifact identity, exact coordinator SHA and candidate-index digest, canonical
+version, Windows x64 target, non-fixture candidate, the owner-approved
+license/update/artifact key fingerprints, and matching per-file digest and
+size records.
 Directory traversal, nested entries, reparse points, unexpected files,
 cross-profile content, and checksum mismatches fail closed. Archive-index
-schema 2 records both bundle digests and the exact source/product/version/run
-identity, including the source run attempt, source artifact ID, and GitHub
-artifact digest. The private uploader checks those lineage fields before any
-network call. The future coordinator workflow must pass the exact values from
-post-approval source revalidation; the signing workflow is not connected to
-archive preparation yet.
+schema 3 records both bundle digests and the exact source/product/version/run
+identity, including the source run attempt, source artifact ID, GitHub artifact
+digest, coordinator SHA, and candidate-index digest. Its schema-7 provenance
+binds the same values to each buyer or seller package. The private uploader
+checks those lineage fields before any network call. The future coordinator
+workflow must pass the exact values from post-approval source revalidation; the
+signing workflow is not connected to archive preparation yet.
 
 `tools/release/publish-private-archive.ps1` now validates the complete handoff
 without extraction and can create/resume an unpublished prerelease draft in
