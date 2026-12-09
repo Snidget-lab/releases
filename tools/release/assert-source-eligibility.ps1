@@ -192,7 +192,7 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
         [string]$artifact.workflow_run.head_branch -cne 'main' -or
         ($artifact.workflow_run.PSObject.Properties.Name -contains 'run_attempt' -and
             ([string]$artifact.workflow_run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}\z' -or
-                [int]$artifact.workflow_run.run_attempt -ne [int]$run.run_attempt)) {
+                [int]$artifact.workflow_run.run_attempt -ne [int]$run.run_attempt))) {
         throw 'The private source candidate artifact is expired or is not bound to the exact eligible source run, attempt and SHA.'
     }
 
