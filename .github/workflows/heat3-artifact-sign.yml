@@ -1,16 +1,22 @@
-name: HEAT3 coordinator artifact signer
+name: HEAT3 coordinator release-tooling checks
 
 on:
   pull_request:
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
       - 'tools/release/heat3-artifact-sign/**'
+      - 'tools/release/prepare-private-archive.ps1'
+      - 'tools/release/publish-private-archive.ps1'
+      - 'tools/release/test-private-archive.ps1'
   push:
     branches:
       - main
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
       - 'tools/release/heat3-artifact-sign/**'
+      - 'tools/release/prepare-private-archive.ps1'
+      - 'tools/release/publish-private-archive.ps1'
+      - 'tools/release/test-private-archive.ps1'
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ concurrency:
 
 jobs:
   signer-checks:
-    name: Test coordinator signer on Windows
+    name: Test coordinator release tooling on Windows
     runs-on: blacksmith-2vcpu-windows-2025
     timeout-minutes: 20
     steps:
@@ -47,3 +53,7 @@ jobs:
       - name: Run unit and CLI contract tests
         shell: pwsh
         run: cargo test --manifest-path tools/release/heat3-artifact-sign/Cargo.toml --locked
+
+      - name: Run private archive and mocked uploader fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-private-archive.ps1

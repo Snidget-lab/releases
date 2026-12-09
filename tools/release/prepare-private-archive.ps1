@@ -7,6 +7,9 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$SellerVersion,
     [Parameter(Mandatory = $true)][string]$RunId,
+    [Parameter(Mandatory = $true)][string]$SourceRunAttempt,
+    [Parameter(Mandatory = $true)][string]$SourceArtifactId,
+    [Parameter(Mandatory = $true)][string]$SourceArtifactDigest,
     [Parameter(Mandatory = $true)][string]$LicenseKeyringFingerprint,
     [Parameter(Mandatory = $true)][string]$BuyerArtifactKeyFingerprint,
     [Parameter(Mandatory = $true)][string]$SellerArtifactKeyFingerprint,
@@ -170,7 +173,12 @@ if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') { throw 'Source SHA must be a full l
 if ($ProductId -cnotmatch '^(?!0{32}$)[0-9a-f]{32}$') { throw 'Product ID must be a canonical, nonzero lowercase 32-character ID.' }
 if ($Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Version must be canonical stable X.Y.Z.' }
 if ($SellerVersion -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Seller version must be canonical stable X.Y.Z.' }
-if ($RunId -cnotmatch '^[1-9][0-9]{0,19}$') { throw 'Run ID must be a positive decimal GitHub Actions run ID.' }
+if ($RunId -cnotmatch '^[1-9][0-9]{0,18}$' -or
+    $SourceRunAttempt -cnotmatch '^[1-9][0-9]{0,5}$' -or
+    $SourceArtifactId -cnotmatch '^[1-9][0-9]{0,18}$' -or
+    $SourceArtifactDigest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+    throw 'Source run, attempt, artifact ID, and GitHub artifact digest must use canonical formats.'
+}
 if ($LicenseKeyringFingerprint -cnotmatch '^sha256:[0-9a-f]{64}$' -or
     $BuyerArtifactKeyFingerprint -cnotmatch '^[0-9a-f]{64}$' -or
     $SellerArtifactKeyFingerprint -cnotmatch '^[0-9a-f]{64}$' -or
@@ -236,7 +244,7 @@ $bundles = foreach ($spec in $bundleSpecs) {
 }
 
 $index = [ordered]@{
-    schema_version = 1
+    schema_version = 2
     source_repository = 'Snidget-lab/heat-toolkit'
     source_ref = $SourceRef
     source_commit = $SourceSha
@@ -244,6 +252,9 @@ $index = [ordered]@{
     version = $Version
     seller_version = $SellerVersion
     run_id = $RunId
+    run_attempt = $SourceRunAttempt
+    source_artifact_id = $SourceArtifactId
+    source_artifact_digest = $SourceArtifactDigest
     license_keyring_fingerprint = $LicenseKeyringFingerprint
     buyer_artifact_key_fingerprint = $BuyerArtifactKeyFingerprint
     seller_artifact_key_fingerprint = $SellerArtifactKeyFingerprint

@@ -184,12 +184,16 @@ function Assert-ArchiveInput([string]$Directory) {
     if ($indexFiles.Count -ne 1 -or $entries.Count -ne 3) { throw 'Private archive input must contain exactly an index and two bundles.' }
     try { $index = Get-Content -LiteralPath $indexFiles[0].FullName -Raw | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'Private archive index is not valid JSON.' }
-    if ($index.schema_version -ne 1 -or $index.source_repository -cne 'Snidget-lab/heat-toolkit' -or
+    if ($index.schema_version -ne 2 -or $index.source_repository -cne 'Snidget-lab/heat-toolkit' -or
         $index.source_ref -cne 'refs/heads/main' -or $index.source_commit -cnotmatch '^[0-9a-f]{40}$' -or
         $index.product_id -cnotmatch '^(?!0{32}$)[0-9a-f]{32}$' -or
         $index.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
         $index.seller_version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
-        $index.run_id -cnotmatch '^[1-9][0-9]{0,19}$' -or @($index.bundles).Count -ne 2) {
+        $index.run_id -cnotmatch '^[1-9][0-9]{0,18}$' -or
+        $index.run_attempt -cnotmatch '^[1-9][0-9]{0,5}$' -or
+        $index.source_artifact_id -cnotmatch '^[1-9][0-9]{0,18}$' -or
+        $index.source_artifact_digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
+        @($index.bundles).Count -ne 2) {
         throw 'Private archive index has an invalid source, product, version, run, or bundle inventory.'
     }
     if ($index.license_keyring_fingerprint -cne $LicenseKeyringFingerprint -or

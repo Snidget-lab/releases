@@ -157,8 +157,13 @@ same full SHA on `refs/heads/main`, canonical version, Windows x64 target,
 clean non-fixture source, the owner-approved license/update/artifact key
 fingerprints, and matching per-file digest and size records.
 Directory traversal, nested entries, reparse points, unexpected files,
-cross-profile content, and checksum mismatches fail closed. The archive index
-records both bundle digests and the exact source/product/version/run identity.
+cross-profile content, and checksum mismatches fail closed. Archive-index
+schema 2 records both bundle digests and the exact source/product/version/run
+identity, including the source run attempt, source artifact ID, and GitHub
+artifact digest. The private uploader checks those lineage fields before any
+network call. The future coordinator workflow must pass the exact values from
+post-approval source revalidation; the signing workflow is not connected to
+archive preparation yet.
 
 `tools/release/publish-private-archive.ps1` now validates the complete handoff
 without extraction and can create/resume an unpublished prerelease draft in

@@ -9,6 +9,9 @@ $otherProductId = '2234567890abcdef1234567890abcdef'
 $packageVersion = '2.0.0'
 $sellerPackageVersion = '0.1.0'
 $runId = '987654321'
+$sourceRunAttempt = '2'
+$sourceArtifactId = '135792468'
+$sourceArtifactDigest = 'sha256:' + ('f' * 64)
 $stamp = '20261208'
 $licenseKeyringFingerprint = 'sha256:' + ('a' * 64)
 $buyerArtifactKeyFingerprint = 'b' * 64
@@ -82,10 +85,13 @@ function New-Fixture([string]$Root) {
 
 function Invoke-Prepare([object]$Fixture, [string]$Output, [string]$Sha = $sourceSha,
     [string]$Product = $productId, [string]$RequestedVersion = $packageVersion,
-    [string]$RequestedSellerVersion = $sellerPackageVersion, [string]$Ref = 'refs/heads/main') {
+    [string]$RequestedSellerVersion = $sellerPackageVersion, [string]$Ref = 'refs/heads/main',
+    [string]$RequestedRunAttempt = $sourceRunAttempt, [string]$RequestedArtifactId = $sourceArtifactId,
+    [string]$RequestedArtifactDigest = $sourceArtifactDigest) {
     & $prepare -BuyerDirectory $Fixture.Buyer -SellerDirectory $Fixture.Seller `
         -OutputDirectory $Output -SourceSha $Sha -ProductId $Product -Version $RequestedVersion `
-        -SellerVersion $RequestedSellerVersion -RunId $runId `
+        -SellerVersion $RequestedSellerVersion -RunId $runId -SourceRunAttempt $RequestedRunAttempt `
+        -SourceArtifactId $RequestedArtifactId -SourceArtifactDigest $RequestedArtifactDigest `
         -LicenseKeyringFingerprint $licenseKeyringFingerprint -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint `
         -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint -UpdateKeyringFingerprint $updateKeyringFingerprint `
         -UpdateManifestKeyId $updateManifestKeyId -SourceRef $Ref
@@ -220,6 +226,24 @@ function Invoke-MockedArchivePublish([string]$ArchiveDirectory) {
         -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId | Out-Null
 }
 
+function Test-ArchiveIndexRejected([string]$Name, [scriptblock]$Mutation, [string]$ArchiveDirectory) {
+    $caseDirectory = Join-Path $testRoot ('reject-index-' + [guid]::NewGuid().ToString('N'))
+    Copy-Item -LiteralPath $ArchiveDirectory -Destination $caseDirectory -Recurse
+    $indexPath = Join-Path $caseDirectory 'archive-index.json'
+    $index = Get-Content -LiteralPath $indexPath -Raw | ConvertFrom-Json
+    & $Mutation $index
+    [IO.File]::WriteAllText($indexPath, ($index | ConvertTo-Json -Depth 10) + "`n", [Text.UTF8Encoding]::new($false))
+    $rejected = $false
+    try {
+        & $publish -ArchiveDirectory $caseDirectory -LicenseKeyringFingerprint $licenseKeyringFingerprint `
+            -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
+            -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId `
+            -LocalValidationOnly | Out-Null
+    } catch { $rejected = $true }
+    if (-not $rejected) { throw "Expected private archive validator to reject '$Name'." }
+    Write-Output "REJECTED as expected: $Name"
+}
+
 function Test-ArchiveUploadRejected([string]$Name, [string]$Mode, [string]$ArchiveDirectory) {
     Set-ArchiveApiMock -Mode $Mode -ArchiveDirectory $ArchiveDirectory
     $rejected = $false
@@ -236,10 +260,12 @@ try {
     Invoke-Prepare -Fixture $valid -Output (Join-Path $valid.Root 'out') | Out-Null
     $output = Join-Path $valid.Root 'out'
     $index = Get-Content -LiteralPath (Join-Path $output 'archive-index.json') -Raw | ConvertFrom-Json
-    if ($index.schema_version -ne 1 -or $index.source_commit -cne $sourceSha -or
+    if ($index.schema_version -ne 2 -or $index.source_commit -cne $sourceSha -or
         $index.source_ref -cne 'refs/heads/main' -or $index.product_id -cne $productId -or
         $index.version -cne $packageVersion -or $index.seller_version -cne $sellerPackageVersion -or
-        $index.run_id -cne $runId -or $index.bundles.Count -ne 2 -or
+        $index.run_id -cne $runId -or $index.run_attempt -cne $sourceRunAttempt -or
+        $index.source_artifact_id -cne $sourceArtifactId -or
+        $index.source_artifact_digest -cne $sourceArtifactDigest -or $index.bundles.Count -ne 2 -or
         $index.license_keyring_fingerprint -cne $licenseKeyringFingerprint -or
         $index.buyer_artifact_key_fingerprint -cne $buyerArtifactKeyFingerprint -or
         $index.seller_artifact_key_fingerprint -cne $sellerArtifactKeyFingerprint -or
@@ -283,6 +309,9 @@ try {
     } catch { $tamperedRejected = $true }
     if (-not $tamperedRejected) { throw 'Expected private archive upload preflight to reject modified bundle bytes.' }
     Write-Output 'REJECTED as expected: modified archive bundle bytes'
+    Test-ArchiveIndexRejected 'missing source run attempt' { param($x) $x.run_attempt = $null } $output
+    Test-ArchiveIndexRejected 'malformed source artifact ID' { param($x) $x.source_artifact_id = '0' } $output
+    Test-ArchiveIndexRejected 'malformed source artifact digest' { param($x) $x.source_artifact_digest = 'sha256:abc' } $output
     Write-Output 'ACCEPTED separate buyer and seller bundles with exact source-bound index'
 
     Set-ArchiveApiMock -Mode 'valid' -ArchiveDirectory $output
@@ -301,6 +330,24 @@ try {
     Test-Rejected 'wrong source SHA' {} $wrongSha
     Test-Rejected 'wrong Product ID' {} $sourceSha $otherProductId
     Test-Rejected 'wrong package version' {} $sourceSha $productId '2.0.1'
+    foreach ($case in @(
+        [pscustomobject]@{ Name = 'zero source run attempt'; Attempt = '0'; ArtifactId = $sourceArtifactId; Digest = $sourceArtifactDigest },
+        [pscustomobject]@{ Name = 'noncanonical source artifact ID'; Attempt = $sourceRunAttempt; ArtifactId = '01'; Digest = $sourceArtifactDigest },
+        [pscustomobject]@{ Name = 'malformed source artifact digest'; Attempt = $sourceRunAttempt; ArtifactId = $sourceArtifactId; Digest = ('f' * 64) }
+    )) {
+        $lineageFixture = Copy-PristineFixture ('reject-lineage-' + [guid]::NewGuid().ToString('N'))
+        $lineageOutput = Join-Path $lineageFixture.Root 'out'
+        $lineageRejected = $false
+        try {
+            Invoke-Prepare -Fixture $lineageFixture -Output $lineageOutput `
+                -RequestedRunAttempt $case.Attempt -RequestedArtifactId $case.ArtifactId `
+                -RequestedArtifactDigest $case.Digest | Out-Null
+        } catch { $lineageRejected = $true }
+        if (-not $lineageRejected -or (Test-Path -LiteralPath $lineageOutput)) {
+            throw "Expected private archive preparation to reject '$($case.Name)' before creating output."
+        }
+        Write-Output "REJECTED as expected: $($case.Name)"
+    }
     $wrongSeller = Copy-PristineFixture ('reject-seller-version-' + [guid]::NewGuid().ToString('N'))
     $rejectedSellerVersion = $false
     try { Invoke-Prepare -Fixture $wrongSeller -Output (Join-Path $wrongSeller.Root 'out') -RequestedSellerVersion '0.2.0' | Out-Null }
