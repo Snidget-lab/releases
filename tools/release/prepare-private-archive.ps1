@@ -23,7 +23,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100}
+if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100}\z' -or
+    $BuyerRepository.ToLowerInvariant() -cin @('snidget-lab/releases','snidget-lab/private-releases','snidget-lab/heat-toolkit') -or
+    $BuyerReleaseUrl -cne "https://github.com/$BuyerRepository/releases/") {
+    throw 'Archive index must bind the separately configured buyer-only repository and canonical release URL.'
+}
+
+function Resolve-ReleaseDirectory([string]$Path, [string]$Role) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "$Role staging path must be a real directory, not a file or link."
