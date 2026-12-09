@@ -12,6 +12,8 @@ $runId = '987654321'
 $sourceRunAttempt = '2'
 $sourceArtifactId = '135792468'
 $sourceArtifactDigest = 'sha256:' + ('f' * 64)
+$coordinatorSha = 'abcdef0123456789abcdef0123456789abcdef01'
+$candidateIndexSha256 = 'a' * 64
 $stamp = '20261208'
 $licenseKeyringFingerprint = 'sha256:' + ('a' * 64)
 $buyerArtifactKeyFingerprint = 'b' * 64
@@ -59,12 +61,19 @@ function New-Fixture([string]$Root) {
         }
         $isBuyer = $side.App -ceq 'buyer'
         $provenance = [ordered]@{
-            schema_version = 6
+            schema_version = 7
+            source_repository = 'Snidget-lab/heat-toolkit'
             source_commit = $sourceSha
             source_ref = 'refs/heads/main'
-            source_tree_dirty = $false
+            source_run_id = $runId
+            source_run_attempt = $sourceRunAttempt
+            source_artifact_id = $sourceArtifactId
+            source_artifact_digest = $sourceArtifactDigest
+            coordinator_repository = 'Snidget-lab/releases'
+            coordinator_commit = $coordinatorSha
+            candidate_index_sha256 = $candidateIndexSha256
+            source_commit_kind = 'verified_source_candidate_artifact'
             fixture_only = $false
-            source_commit_kind = 'clean_checkout'
             package_version = if ($side.App -ceq 'buyer') { $packageVersion } else { $sellerPackageVersion }
             application = $side.App
             product_profile = $side.App
@@ -87,11 +96,13 @@ function Invoke-Prepare([object]$Fixture, [string]$Output, [string]$Sha = $sourc
     [string]$Product = $productId, [string]$RequestedVersion = $packageVersion,
     [string]$RequestedSellerVersion = $sellerPackageVersion, [string]$Ref = 'refs/heads/main',
     [string]$RequestedRunAttempt = $sourceRunAttempt, [string]$RequestedArtifactId = $sourceArtifactId,
-    [string]$RequestedArtifactDigest = $sourceArtifactDigest) {
+    [string]$RequestedArtifactDigest = $sourceArtifactDigest, [string]$RequestedCoordinatorSha = $coordinatorSha,
+    [string]$RequestedCandidateIndexSha256 = $candidateIndexSha256) {
     & $prepare -BuyerDirectory $Fixture.Buyer -SellerDirectory $Fixture.Seller `
         -OutputDirectory $Output -SourceSha $Sha -ProductId $Product -Version $RequestedVersion `
-        -SellerVersion $RequestedSellerVersion -RunId $runId -SourceRunAttempt $RequestedRunAttempt `
+        -SellerVersion $RequestedSellerVersion -SourceRunId $runId -SourceRunAttempt $RequestedRunAttempt `
         -SourceArtifactId $RequestedArtifactId -SourceArtifactDigest $RequestedArtifactDigest `
+        -CoordinatorSha $RequestedCoordinatorSha -CandidateIndexSha256 $RequestedCandidateIndexSha256 `
         -LicenseKeyringFingerprint $licenseKeyringFingerprint -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint `
         -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint -UpdateKeyringFingerprint $updateKeyringFingerprint `
         -UpdateManifestKeyId $updateManifestKeyId -SourceRef $Ref
@@ -260,12 +271,15 @@ try {
     Invoke-Prepare -Fixture $valid -Output (Join-Path $valid.Root 'out') | Out-Null
     $output = Join-Path $valid.Root 'out'
     $index = Get-Content -LiteralPath (Join-Path $output 'archive-index.json') -Raw | ConvertFrom-Json
-    if ($index.schema_version -ne 2 -or $index.source_commit -cne $sourceSha -or
+    if ($index.schema_version -ne 3 -or $index.source_commit -cne $sourceSha -or
         $index.source_ref -cne 'refs/heads/main' -or $index.product_id -cne $productId -or
         $index.version -cne $packageVersion -or $index.seller_version -cne $sellerPackageVersion -or
-        $index.run_id -cne $runId -or $index.run_attempt -cne $sourceRunAttempt -or
+        $index.source_run_id -cne $runId -or $index.source_run_attempt -cne $sourceRunAttempt -or
         $index.source_artifact_id -cne $sourceArtifactId -or
-        $index.source_artifact_digest -cne $sourceArtifactDigest -or $index.bundles.Count -ne 2 -or
+        $index.source_artifact_digest -cne $sourceArtifactDigest -or
+        $index.coordinator_repository -cne 'Snidget-lab/releases' -or
+        $index.coordinator_commit -cne $coordinatorSha -or
+        $index.candidate_index_sha256 -cne $candidateIndexSha256 -or $index.bundles.Count -ne 2 -or
         $index.license_keyring_fingerprint -cne $licenseKeyringFingerprint -or
         $index.buyer_artifact_key_fingerprint -cne $buyerArtifactKeyFingerprint -or
         $index.seller_artifact_key_fingerprint -cne $sellerArtifactKeyFingerprint -or
@@ -309,9 +323,11 @@ try {
     } catch { $tamperedRejected = $true }
     if (-not $tamperedRejected) { throw 'Expected private archive upload preflight to reject modified bundle bytes.' }
     Write-Output 'REJECTED as expected: modified archive bundle bytes'
-    Test-ArchiveIndexRejected 'missing source run attempt' { param($x) $x.run_attempt = $null } $output
+    Test-ArchiveIndexRejected 'missing source run attempt' { param($x) $x.source_run_attempt = $null } $output
     Test-ArchiveIndexRejected 'malformed source artifact ID' { param($x) $x.source_artifact_id = '0' } $output
     Test-ArchiveIndexRejected 'malformed source artifact digest' { param($x) $x.source_artifact_digest = 'sha256:abc' } $output
+    Test-ArchiveIndexRejected 'malformed coordinator commit' { param($x) $x.coordinator_commit = 'unknown' } $output
+    Test-ArchiveIndexRejected 'malformed candidate index digest' { param($x) $x.candidate_index_sha256 = 'abc' } $output
     Write-Output 'ACCEPTED separate buyer and seller bundles with exact source-bound index'
 
     Set-ArchiveApiMock -Mode 'valid' -ArchiveDirectory $output
@@ -331,9 +347,11 @@ try {
     Test-Rejected 'wrong Product ID' {} $sourceSha $otherProductId
     Test-Rejected 'wrong package version' {} $sourceSha $productId '2.0.1'
     foreach ($case in @(
-        [pscustomobject]@{ Name = 'zero source run attempt'; Attempt = '0'; ArtifactId = $sourceArtifactId; Digest = $sourceArtifactDigest },
-        [pscustomobject]@{ Name = 'noncanonical source artifact ID'; Attempt = $sourceRunAttempt; ArtifactId = '01'; Digest = $sourceArtifactDigest },
-        [pscustomobject]@{ Name = 'malformed source artifact digest'; Attempt = $sourceRunAttempt; ArtifactId = $sourceArtifactId; Digest = ('f' * 64) }
+        [pscustomobject]@{ Name = 'zero source run attempt'; Attempt = '0'; ArtifactId = $sourceArtifactId; Digest = $sourceArtifactDigest; Coordinator = $coordinatorSha; CandidateIndex = $candidateIndexSha256 },
+        [pscustomobject]@{ Name = 'noncanonical source artifact ID'; Attempt = $sourceRunAttempt; ArtifactId = '01'; Digest = $sourceArtifactDigest; Coordinator = $coordinatorSha; CandidateIndex = $candidateIndexSha256 },
+        [pscustomobject]@{ Name = 'malformed source artifact digest'; Attempt = $sourceRunAttempt; ArtifactId = $sourceArtifactId; Digest = ('f' * 64); Coordinator = $coordinatorSha; CandidateIndex = $candidateIndexSha256 },
+        [pscustomobject]@{ Name = 'malformed coordinator SHA'; Attempt = $sourceRunAttempt; ArtifactId = $sourceArtifactId; Digest = $sourceArtifactDigest; Coordinator = 'invalid'; CandidateIndex = $candidateIndexSha256 },
+        [pscustomobject]@{ Name = 'malformed candidate index SHA'; Attempt = $sourceRunAttempt; ArtifactId = $sourceArtifactId; Digest = $sourceArtifactDigest; Coordinator = $coordinatorSha; CandidateIndex = 'invalid' }
     )) {
         $lineageFixture = Copy-PristineFixture ('reject-lineage-' + [guid]::NewGuid().ToString('N'))
         $lineageOutput = Join-Path $lineageFixture.Root 'out'
@@ -341,7 +359,8 @@ try {
         try {
             Invoke-Prepare -Fixture $lineageFixture -Output $lineageOutput `
                 -RequestedRunAttempt $case.Attempt -RequestedArtifactId $case.ArtifactId `
-                -RequestedArtifactDigest $case.Digest | Out-Null
+                -RequestedArtifactDigest $case.Digest -RequestedCoordinatorSha $case.Coordinator `
+                -RequestedCandidateIndexSha256 $case.CandidateIndex | Out-Null
         } catch { $lineageRejected = $true }
         if (-not $lineageRejected -or (Test-Path -LiteralPath $lineageOutput)) {
             throw "Expected private archive preparation to reject '$($case.Name)' before creating output."
@@ -392,11 +411,18 @@ try {
         $json.fixture_only = $true
         [IO.File]::WriteAllText($p, ($json | ConvertTo-Json -Depth 8))
     }
-    Test-Rejected 'dirty source provenance' {
+    Test-Rejected 'coordinator claims a source checkout it did not perform' {
         param($x)
         $p = Join-Path $x.Seller 'release-provenance.json'
         $json = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
-        $json.source_tree_dirty = $true
+        $json.source_commit_kind = 'clean_checkout'
+        [IO.File]::WriteAllText($p, ($json | ConvertTo-Json -Depth 8))
+    }
+    Test-Rejected 'provenance points to a different source artifact' {
+        param($x)
+        $p = Join-Path $x.Buyer 'release-provenance.json'
+        $json = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+        $json.source_artifact_id = '135792469'
         [IO.File]::WriteAllText($p, ($json | ConvertTo-Json -Depth 8))
     }
     Test-Rejected 'staged asset digest mismatch' { param($x) [IO.File]::AppendAllText((Join-Path $x.Buyer "heat3_povorotnik-$packageVersion.msi"), 'tampered') }
@@ -426,7 +452,8 @@ try {
     catch { $rejectedOverlap = $true }
     if (-not $rejectedOverlap) { throw 'Expected private archive preparation to reject output nested in a release input.' }
     Write-Output 'REJECTED as expected: output path overlaps buyer input'
-    Write-Output 'Private archive preparation fixtures: PASS (1 valid, 19 fail-closed cases).'
+    Write-Output 'Private archive preparation fixtures: PASS (1 valid, 25 fail-closed cases).'
+    Write-Output 'Archive-index lineage validation: PASS (1 valid index, 5 malformed or incomplete index rejections; local-only).'
     Write-Output 'Private archive upload contract fixtures: PASS (1 valid, 6 fail-closed cases; mocked HTTP only).'
 } finally {
     [Environment]::SetEnvironmentVariable('HEAT3_PRIVATE_ARCHIVE_TOKEN', $originalArchiveToken, 'Process')

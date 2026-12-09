@@ -6,10 +6,12 @@ param(
     [Parameter(Mandatory = $true)][string]$ProductId,
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$SellerVersion,
-    [Parameter(Mandatory = $true)][string]$RunId,
+    [Parameter(Mandatory = $true)][string]$SourceRunId,
     [Parameter(Mandatory = $true)][string]$SourceRunAttempt,
     [Parameter(Mandatory = $true)][string]$SourceArtifactId,
     [Parameter(Mandatory = $true)][string]$SourceArtifactDigest,
+    [Parameter(Mandatory = $true)][string]$CoordinatorSha,
+    [Parameter(Mandatory = $true)][string]$CandidateIndexSha256,
     [Parameter(Mandatory = $true)][string]$LicenseKeyringFingerprint,
     [Parameter(Mandatory = $true)][string]$BuyerArtifactKeyFingerprint,
     [Parameter(Mandatory = $true)][string]$SellerArtifactKeyFingerprint,
@@ -40,6 +42,8 @@ function Get-FileSha256([string]$Path) {
 }
 
 function Assert-Provenance([string]$Path, [string]$Application, [string]$Sha, [string]$Ref,
+    [string]$SourceRunId, [string]$SourceRunAttempt, [string]$SourceArtifactId,
+    [string]$SourceArtifactDigest, [string]$CoordinatorSha, [string]$CandidateIndexSha256,
     [string]$PackageVersion, [string]$ExpectedProductId, [string]$ExpectedLicenseKeyringFingerprint,
     [string]$ExpectedArtifactKeyFingerprint, [string]$ExpectedUpdateKeyringFingerprint,
     [string]$ExpectedUpdateManifestKeyId) {
@@ -48,17 +52,24 @@ function Assert-Provenance([string]$Path, [string]$Application, [string]$Sha, [s
     } catch {
         throw "The $Application release provenance is not valid JSON."
     }
-    if ($provenance.schema_version -ne 6 -or
+    if ($provenance.schema_version -ne 7 -or
+        $provenance.source_repository -cne 'Snidget-lab/heat-toolkit' -or
         $provenance.application -cne $Application -or
         $provenance.product_profile -cne $Application -or
         $provenance.target -cne 'x86_64-pc-windows-msvc' -or
         $provenance.package_version -cne $PackageVersion -or
         $provenance.source_commit -cne $Sha -or
         $provenance.source_ref -cne $Ref -or
-        $provenance.source_tree_dirty -ne $false -or
-        $provenance.source_commit_kind -cne 'clean_checkout' -or
+        $provenance.source_run_id -cne $SourceRunId -or
+        $provenance.source_run_attempt -cne $SourceRunAttempt -or
+        $provenance.source_artifact_id -cne $SourceArtifactId -or
+        $provenance.source_artifact_digest -cne $SourceArtifactDigest -or
+        $provenance.coordinator_repository -cne 'Snidget-lab/releases' -or
+        $provenance.coordinator_commit -cne $CoordinatorSha -or
+        $provenance.candidate_index_sha256 -cne $CandidateIndexSha256 -or
+        $provenance.source_commit_kind -cne 'verified_source_candidate_artifact' -or
         $provenance.fixture_only -ne $false) {
-        throw "The $Application provenance does not match the clean, exact-source production build."
+        throw "The $Application provenance does not match the exact verified source artifact and coordinator build."
     }
     if ($Application -ceq 'buyer') {
         if ($provenance.product_id -cne $ExpectedProductId -or
@@ -81,7 +92,9 @@ function Assert-Provenance([string]$Path, [string]$Application, [string]$Sha, [s
 }
 
 function Get-ValidatedReleaseFiles([string]$Directory, [string]$Application, [string]$Sha,
-    [string]$Ref, [string]$PackageVersion, [string]$ExpectedProductId,
+    [string]$Ref, [string]$SourceRunId, [string]$SourceRunAttempt, [string]$SourceArtifactId,
+    [string]$SourceArtifactDigest, [string]$CoordinatorSha, [string]$CandidateIndexSha256,
+    [string]$PackageVersion, [string]$ExpectedProductId,
     [string]$ExpectedLicenseKeyringFingerprint, [string]$ExpectedArtifactKeyFingerprint,
     [string]$ExpectedUpdateKeyringFingerprint, [string]$ExpectedUpdateManifestKeyId) {
     $entries = @(Get-ChildItem -LiteralPath $Directory -Force)
@@ -121,7 +134,10 @@ function Get-ValidatedReleaseFiles([string]$Directory, [string]$Application, [st
     }
 
     $provenance = Assert-Provenance -Path $provenanceFiles[0].FullName -Application $Application `
-        -Sha $Sha -Ref $Ref -PackageVersion $PackageVersion -ExpectedProductId $ExpectedProductId `
+        -Sha $Sha -Ref $Ref -SourceRunId $SourceRunId -SourceRunAttempt $SourceRunAttempt `
+        -SourceArtifactId $SourceArtifactId -SourceArtifactDigest $SourceArtifactDigest `
+        -CoordinatorSha $CoordinatorSha -CandidateIndexSha256 $CandidateIndexSha256 `
+        -PackageVersion $PackageVersion -ExpectedProductId $ExpectedProductId `
         -ExpectedLicenseKeyringFingerprint $ExpectedLicenseKeyringFingerprint `
         -ExpectedArtifactKeyFingerprint $ExpectedArtifactKeyFingerprint `
         -ExpectedUpdateKeyringFingerprint $ExpectedUpdateKeyringFingerprint `
@@ -170,10 +186,13 @@ function Get-ValidatedReleaseFiles([string]$Directory, [string]$Application, [st
 }
 
 if ($SourceSha -cnotmatch '^[0-9a-f]{40}$') { throw 'Source SHA must be a full lowercase 40-character commit ID.' }
+if ($CoordinatorSha -cnotmatch '^[0-9a-f]{40}$' -or $CandidateIndexSha256 -cnotmatch '^[0-9a-f]{64}$') {
+    throw 'Coordinator SHA and candidate-index SHA-256 must use canonical lowercase formats.'
+}
 if ($ProductId -cnotmatch '^(?!0{32}$)[0-9a-f]{32}$') { throw 'Product ID must be a canonical, nonzero lowercase 32-character ID.' }
 if ($Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Version must be canonical stable X.Y.Z.' }
 if ($SellerVersion -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Seller version must be canonical stable X.Y.Z.' }
-if ($RunId -cnotmatch '^[1-9][0-9]{0,18}$' -or
+if ($SourceRunId -cnotmatch '^[1-9][0-9]{0,18}$' -or
     $SourceRunAttempt -cnotmatch '^[1-9][0-9]{0,5}$' -or
     $SourceArtifactId -cnotmatch '^[1-9][0-9]{0,18}$' -or
     $SourceArtifactDigest -cnotmatch '^sha256:[0-9a-f]{64}$') {
@@ -197,13 +216,19 @@ if ((Test-PathContains $buyerRoot $sellerRoot) -or (Test-PathContains $sellerRoo
 }
 
 $buyer = Get-ValidatedReleaseFiles -Directory $buyerRoot -Application 'buyer' -Sha $SourceSha `
-    -Ref $SourceRef -PackageVersion $Version -ExpectedProductId $ProductId `
+    -Ref $SourceRef -SourceRunId $SourceRunId -SourceRunAttempt $SourceRunAttempt `
+    -SourceArtifactId $SourceArtifactId -SourceArtifactDigest $SourceArtifactDigest `
+    -CoordinatorSha $CoordinatorSha -CandidateIndexSha256 $CandidateIndexSha256 `
+    -PackageVersion $Version -ExpectedProductId $ProductId `
     -ExpectedLicenseKeyringFingerprint $LicenseKeyringFingerprint `
     -ExpectedArtifactKeyFingerprint $BuyerArtifactKeyFingerprint `
     -ExpectedUpdateKeyringFingerprint $UpdateKeyringFingerprint `
     -ExpectedUpdateManifestKeyId $UpdateManifestKeyId
 $seller = Get-ValidatedReleaseFiles -Directory $sellerRoot -Application 'seller' -Sha $SourceSha `
-    -Ref $SourceRef -PackageVersion $SellerVersion -ExpectedProductId $ProductId `
+    -Ref $SourceRef -SourceRunId $SourceRunId -SourceRunAttempt $SourceRunAttempt `
+    -SourceArtifactId $SourceArtifactId -SourceArtifactDigest $SourceArtifactDigest `
+    -CoordinatorSha $CoordinatorSha -CandidateIndexSha256 $CandidateIndexSha256 `
+    -PackageVersion $SellerVersion -ExpectedProductId $ProductId `
     -ExpectedLicenseKeyringFingerprint $LicenseKeyringFingerprint `
     -ExpectedArtifactKeyFingerprint $SellerArtifactKeyFingerprint `
     -ExpectedUpdateKeyringFingerprint $UpdateKeyringFingerprint `
@@ -221,7 +246,7 @@ if (Test-Path -LiteralPath $outputPath) {
     New-Item -ItemType Directory -Path $outputPath | Out-Null
 }
 
-$tag = "heat3-$ProductId-v$Version-lm-v$SellerVersion-$($SourceSha.Substring(0, 12))-r$RunId"
+$tag = "heat3-$ProductId-v$Version-lm-v$SellerVersion-$($SourceSha.Substring(0, 12))-r$SourceRunId"
 $bundleSpecs = @(
     [pscustomobject]@{ Release = $buyer; Name = "$tag-buyer.zip" },
     [pscustomobject]@{ Release = $seller; Name = "$tag-seller.zip" }
@@ -244,17 +269,20 @@ $bundles = foreach ($spec in $bundleSpecs) {
 }
 
 $index = [ordered]@{
-    schema_version = 2
+    schema_version = 3
     source_repository = 'Snidget-lab/heat-toolkit'
     source_ref = $SourceRef
     source_commit = $SourceSha
+    source_run_id = $SourceRunId
+    source_run_attempt = $SourceRunAttempt
+    source_artifact_id = $SourceArtifactId
+    source_artifact_digest = $SourceArtifactDigest
+    coordinator_repository = 'Snidget-lab/releases'
+    coordinator_commit = $CoordinatorSha
+    candidate_index_sha256 = $CandidateIndexSha256
     product_id = $ProductId
     version = $Version
     seller_version = $SellerVersion
-    run_id = $RunId
-    run_attempt = $SourceRunAttempt
-    source_artifact_id = $SourceArtifactId
-    source_artifact_digest = $SourceArtifactDigest
     license_keyring_fingerprint = $LicenseKeyringFingerprint
     buyer_artifact_key_fingerprint = $BuyerArtifactKeyFingerprint
     seller_artifact_key_fingerprint = $SellerArtifactKeyFingerprint

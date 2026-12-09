@@ -33,13 +33,20 @@ function Read-ZipEntryText([IO.Compression.ZipArchiveEntry]$Entry) {
 function Assert-ProfileProvenance([object]$Provenance, [string]$Profile, [string]$Version,
     [object]$Index, [string]$ExpectedArtifactFingerprint, [string]$ExpectedLicenseKeyringFingerprint,
     [string]$ExpectedUpdateKeyringFingerprint, [string]$ExpectedUpdateManifestKeyId) {
-    if ($Provenance.schema_version -ne 6 -or
+    if ($Provenance.schema_version -ne 7 -or
+        $Provenance.source_repository -cne 'Snidget-lab/heat-toolkit' -or
         $Provenance.application -cne $Profile -or
         $Provenance.product_profile -cne $Profile -or
         $Provenance.source_commit -cne $Index.source_commit -or
         $Provenance.source_ref -cne 'refs/heads/main' -or
-        $Provenance.source_tree_dirty -ne $false -or
-        $Provenance.source_commit_kind -cne 'clean_checkout' -or
+        $Provenance.source_run_id -cne $Index.source_run_id -or
+        $Provenance.source_run_attempt -cne $Index.source_run_attempt -or
+        $Provenance.source_artifact_id -cne $Index.source_artifact_id -or
+        $Provenance.source_artifact_digest -cne $Index.source_artifact_digest -or
+        $Provenance.coordinator_repository -cne $Index.coordinator_repository -or
+        $Provenance.coordinator_commit -cne $Index.coordinator_commit -or
+        $Provenance.candidate_index_sha256 -cne $Index.candidate_index_sha256 -or
+        $Provenance.source_commit_kind -cne 'verified_source_candidate_artifact' -or
         $Provenance.fixture_only -ne $false -or
         $Provenance.package_version -cne $Version -or
         $Provenance.target -cne 'x86_64-pc-windows-msvc' -or
@@ -184,13 +191,16 @@ function Assert-ArchiveInput([string]$Directory) {
     if ($indexFiles.Count -ne 1 -or $entries.Count -ne 3) { throw 'Private archive input must contain exactly an index and two bundles.' }
     try { $index = Get-Content -LiteralPath $indexFiles[0].FullName -Raw | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'Private archive index is not valid JSON.' }
-    if ($index.schema_version -ne 2 -or $index.source_repository -cne 'Snidget-lab/heat-toolkit' -or
+    if ($index.schema_version -ne 3 -or $index.source_repository -cne 'Snidget-lab/heat-toolkit' -or
         $index.source_ref -cne 'refs/heads/main' -or $index.source_commit -cnotmatch '^[0-9a-f]{40}$' -or
+        $index.coordinator_repository -cne 'Snidget-lab/releases' -or
+        $index.coordinator_commit -cnotmatch '^[0-9a-f]{40}$' -or
+        $index.candidate_index_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
         $index.product_id -cnotmatch '^(?!0{32}$)[0-9a-f]{32}$' -or
         $index.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
         $index.seller_version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
-        $index.run_id -cnotmatch '^[1-9][0-9]{0,18}$' -or
-        $index.run_attempt -cnotmatch '^[1-9][0-9]{0,5}$' -or
+        $index.source_run_id -cnotmatch '^[1-9][0-9]{0,18}$' -or
+        $index.source_run_attempt -cnotmatch '^[1-9][0-9]{0,5}$' -or
         $index.source_artifact_id -cnotmatch '^[1-9][0-9]{0,18}$' -or
         $index.source_artifact_digest -cnotmatch '^sha256:[0-9a-f]{64}$' -or
         @($index.bundles).Count -ne 2) {
@@ -203,7 +213,7 @@ function Assert-ArchiveInput([string]$Directory) {
         $index.update_manifest_key_id -cne $UpdateManifestKeyId) {
         throw 'Private archive index does not match the independently approved trust fingerprints.'
     }
-    $expectedTag = "heat3-$($index.product_id)-v$($index.version)-lm-v$($index.seller_version)-$($index.source_commit.Substring(0, 12))-r$($index.run_id)"
+    $expectedTag = "heat3-$($index.product_id)-v$($index.version)-lm-v$($index.seller_version)-$($index.source_commit.Substring(0, 12))-r$($index.source_run_id)"
     if ($index.archive_release_tag -cne $expectedTag) { throw 'Private archive release tag does not match its exact source identity.' }
     $buyers = @($index.bundles | Where-Object product_profile -CEQ 'buyer')
     $sellers = @($index.bundles | Where-Object product_profile -CEQ 'seller')
@@ -283,7 +293,7 @@ if ($lookup.Status -eq 200) {
         tag_name = $tag
         target_commitish = 'main'
         name = "HEAT3 private staging $($archive.Index.version) / $($archive.Index.source_commit.Substring(0, 12))"
-        body = "Unpublished buyer and seller staging bundles. Source commit: $($archive.Index.source_commit). Run: $($archive.Index.run_id)."
+        body = "Unpublished buyer and seller staging bundles. Source commit: $($archive.Index.source_commit). Run: $($archive.Index.source_run_id)."
         draft = $true
         prerelease = $true
     }
