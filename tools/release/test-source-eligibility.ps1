@@ -13,6 +13,7 @@ $jobs = @(
 $candidateArtifactName = "heat3-private-source-candidate-$sha"
 $state = [pscustomobject]@{
     repository = [pscustomobject]@{ full_name = 'Snidget-lab/heat-toolkit'; private = $true; default_branch = 'main' }
+    main_branch = [pscustomobject]@{ name = 'main'; protected = $true }
     default_branch_sha = $sha
     comparison = [pscustomobject]@{ status = 'ahead'; behind_by = 0 }
     workflow_runs = @([pscustomobject]@{
@@ -65,6 +66,7 @@ if ($utcEligible.ArchiveDate -cne '20261209') {
 Write-Output 'ACCEPTED one exact main push run with six green checks, a successful candidate build, a source-bound artifact, and skipped production jobs'
 Test-Rejected 'public source repository' { param($x) $x.repository.private = $false }
 Test-Rejected 'wrong default branch' { param($x) $x.repository.default_branch = 'release' }
+Test-Rejected 'unprotected main branch' { param($x) $x.main_branch.protected = $false }
 Test-Rejected 'commit is not on main' { param($x) $x.comparison.status = 'diverged' }
 Test-Rejected 'main advanced beyond source commit' { param($x) $x.comparison.behind_by = 1 }
 Test-Rejected 'no exact-SHA main push run' { param($x) $x.workflow_runs = @() }
@@ -93,4 +95,4 @@ Test-Rejected 'newer exact-SHA main run failed' {
 }
 Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 22 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 23 fail-closed cases).'
