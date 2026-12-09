@@ -139,10 +139,13 @@ signature. The ZIP container itself is not Authenticode-signed. The test removes
 its temporary signing certificates and fixture directory. Exact draft PR run
 [48216157060](https://github.com/Snidget-lab/releases/actions/runs/48216157060)
 passed on coordinator commit `6a4236839c6d281fa4bb037b985db51fcf3dee0e`,
-including this new Windows fixture step. This does not connect signing to the
-protected release workflow or establish Windows trusted-publisher reputation;
-an owner-approved production certificate pin and the remaining source,
-reviewer, and environment gates are still required. No production key was used.
+including this new Windows fixture step. The later protected production-sign
+workflow now calls this pinned signing path; its synthetic workflow fixtures
+passed in run
+[48229157740](https://github.com/Snidget-lab/releases/actions/runs/48229157740).
+No production key was used. These fixtures do not establish Windows
+trusted-publisher reputation; owner-approved production certificate pins and
+the remaining source, reviewer, and environment gates are still required.
 
 Archive-index schema 3 now records the source run attempt, source artifact ID,
 and GitHub artifact digest alongside the source commit and run ID. It also
@@ -446,8 +449,8 @@ passed on coordinator code commit `b130f6246856f88b0eb178c0cfc993c3b6d00b98`,
 including the Rust signer tests, archive-index signature checks, buyer-only
 publisher fixtures, workflow contract checks, and existing package fixtures.
 The latest exact-head docs PR run
-[48237503623](https://github.com/Snidget-lab/releases/actions/runs/48237503623)
-passed on coordinator head `13a563a76b26412bc5c7b7a5bef696db1cabe24d`.
+[48244026130](https://github.com/Snidget-lab/releases/actions/runs/48244026130)
+passed on coordinator head `c75b7271d689408c0254ffd13fa6871b78c53668`.
 The production workflow and publisher have not been dispatched. Public release
 App credentials `HEAT3_PUBLIC_RELEASE_APP_CLIENT_ID` and
 `HEAT3_PUBLIC_RELEASE_APP_PRIVATE_KEY` are still required in the protected
