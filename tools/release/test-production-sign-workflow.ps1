@@ -75,6 +75,7 @@ $indexSigner = [regex]::Match($job, '(?ms)^      - name: Sign the exact private 
 if (-not $indexSigner.Success -or
     $indexSigner.Groups['body'].Value -notmatch 'sign-archive-index' -or
     $indexSigner.Groups['body'].Value -notmatch 'verify-archive-index' -or
+    [regex]::Matches($indexSigner.Groups['body'].Value, '--repository \\$buyerRepository').Count -ne 2 -or
     $indexSigner.Groups['body'].Value -notmatch 'UPDATE_SIGNING_SEED: \$\{\{ secrets\.HEAT3_UPDATE_SIGNING_SEED \}\}') {
     throw 'The exact private archive index must receive a purpose-specific signature before any archive write credential is created.'
 }
