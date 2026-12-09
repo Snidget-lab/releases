@@ -19,7 +19,6 @@ if ($SourceSha -and $SourceSha -cnotmatch '^[0-9a-f]{40}$') {
 }
 $requiredChecks = @('rust-client','rust-msrv','license-admin','offline-license-vault','hostile-input-fuzz','release-secret-scan')
 $requiredJobs = $requiredChecks + @('release-candidate-build')
-$mustSkip = @('release-sign', 'publish-buyer-release')
 
 function ConvertTo-StrictTimestamp([string]$Text, [string]$Label) {
     $parsed = [DateTimeOffset]::MinValue
@@ -132,6 +131,32 @@ function Assert-IndependentMergedPullRequest([object]$State) {
     throw 'The exact source commit has no merged-main PR with a fresh, non-dismissed approval from an independent identity.'
 }
 
+function Assert-SourceSigningJobsDisabled([object]$State) {
+    $workflowText = [string]$State.source_workflow_text
+    if ([string]::IsNullOrWhiteSpace($workflowText) -or $workflowText -notmatch '(?m)^jobs:\s*$') {
+        throw 'Exact source workflow definition is missing; source signing and publishing cannot be verified.'
+    }
+    foreach ($name in @('release-sign', 'publish-buyer-release')) {
+        $escapedName = [regex]::Escape($name)
+        $headerPattern = "(?m)^  $escapedName:\s*$"
+        if ([regex]::Matches($workflowText, $headerPattern).Count -ne 1) {
+            throw "Source workflow must define exactly one '$name' job."
+        }
+        $blockPattern = "(?ms)^  $escapedName:\s*\r?\n(?<body>.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\z)"
+        $match = [regex]::Match($workflowText, $blockPattern)
+        if (-not $match.Success) { throw "Source workflow job '$name' could not be inspected." }
+        $block = $match.Groups['body'].Value
+        $conditionPattern = "(?m)^\s+if:\s*\$\{\{\s*github\.repository\s*==\s*'Snidget-lab/releases'\s*&&\s*github\.event_name\s*==\s*'push'\s*&&\s*startsWith\(github\.ref,\s*'refs/tags/v'\)\s*\}\}\s*$"
+        if ([regex]::Matches($block, $conditionPattern).Count -ne 1 -or $block -match '(?m)^\s+environment:') {
+            throw "Source workflow job '$name' is not permanently unreachable in heat-toolkit or references a source-side environment."
+        }
+        $reported = @($State.jobs | Where-Object { $_.name -ceq $name })
+        if ($reported.Count -gt 1 -or ($reported.Count -eq 1 -and ($reported[0].status -cne 'completed' -or $reported[0].conclusion -cne 'skipped'))) {
+            throw "Source workflow job '$name' was reported as executed instead of skipped."
+        }
+    }
+}
+
 function Assert-SourceEligibility([object]$State, [string]$Sha) {
     if (-not $Sha) { $Sha = [string]$State.default_branch_sha }
     if ($State.repository.full_name -cne 'Snidget-lab/heat-toolkit' -or
@@ -172,12 +197,7 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
             throw "Required exact-SHA source job '$name' is missing or unsuccessful."
         }
     }
-    foreach ($name in $mustSkip) {
-        $matches = @($jobs | Where-Object { $_.name -ceq $name })
-        if ($matches.Count -ne 1 -or $matches[0].status -cne 'completed' -or $matches[0].conclusion -cne 'skipped') {
-            throw "Source job '$name' must remain skipped in the source push run."
-        }
-    }
+    Assert-SourceSigningJobsDisabled -State $State
 
         if ([string]$run.id -cnotmatch '^[1-9][0-9]{0,18}\z' -or
         [string]$run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}\z') {
@@ -266,6 +286,12 @@ $metadataText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([str
 $metadata = $metadataText | ConvertFrom-Json -ErrorAction Stop
 $updateDestination = [string]$metadata.products.buyer.release.updateDestination
 
+$sourceWorkflowResponse = Get-GitHubJson "repos/$Repository/contents/.github/workflows/rust.yml?ref=$encodedSha"
+if ($sourceWorkflowResponse.encoding -cne 'base64' -or [string]::IsNullOrWhiteSpace([string]$sourceWorkflowResponse.content)) {
+    throw 'The exact source SHA workflow definition could not be read as canonical base64 content.'
+}
+$sourceWorkflowText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$sourceWorkflowResponse.content))
+
 $associatedPulls = Get-GitHubPages "repos/$Repository/commits/$encodedSha/pulls"
 $pullRequestAdmissions = [Collections.Generic.List[object]]::new()
 foreach ($association in $associatedPulls) {
@@ -311,6 +337,7 @@ $state = [pscustomobject]@{
     default_branch_sha = $defaultBranchSha
     source_commit = $sourceCommit
     source_metadata = [pscustomobject]@{ update_destination = $updateDestination }
+    source_workflow_text = $sourceWorkflowText
     buyer_feed = [pscustomobject]@{
         repository_name = $BuyerFeedRepository
         repository_full_name = "Snidget-lab/$BuyerFeedRepository"

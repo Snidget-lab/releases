@@ -9,10 +9,24 @@ $jobs = @(
         [pscustomobject]@{ name = $name; status = 'completed'; conclusion = 'success' }
     }
     [pscustomobject]@{ name = 'release-candidate-build'; status = 'completed'; conclusion = 'success' }
-    [pscustomobject]@{ name = 'release-sign'; status = 'completed'; conclusion = 'skipped' }
-    [pscustomobject]@{ name = 'publish-buyer-release'; status = 'completed'; conclusion = 'skipped' }
 )
 $candidateArtifactName = "heat3-private-source-candidate-$sha-run-987654321-attempt-1"
+$sourceWorkflowText = @'
+name: Rust CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "codex/**"]
+jobs:
+  release-sign:
+    runs-on: windows-latest
+    if: ${{ github.repository == 'Snidget-lab/releases' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+  publish-buyer-release:
+    runs-on: windows-latest
+    needs: [release-sign]
+    if: ${{ github.repository == 'Snidget-lab/releases' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+'@
 $state = [pscustomobject]@{
     repository = [pscustomobject]@{ full_name = 'Snidget-lab/heat-toolkit'; private = $true; default_branch = 'main' }
     main_branch = [pscustomobject]@{ name = 'main'; commit = [pscustomobject]@{ sha = $sha }; protected = $false }
@@ -28,6 +42,7 @@ $state = [pscustomobject]@{
         url = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
     }
     workflow_actor = 'workflow-actor'
+    source_workflow_text = $sourceWorkflowText
     associated_pull_requests = @([pscustomobject]@{
         pull_request = [pscustomobject]@{
             number = 55
@@ -160,8 +175,12 @@ Test-Rejected 'wrong source workflow file' { param($x) $x.workflow_runs[0].path 
 Test-Rejected 'failed required release-secret-scan' { param($x) $x.jobs[5].conclusion = 'failure' }
 Test-Rejected 'candidate builder did not succeed' { param($x) $x.jobs[6].conclusion = 'skipped' }
 Test-Rejected 'missing required hostile-input-fuzz' { param($x) $x.jobs = @($x.jobs | Where-Object name -ne 'hostile-input-fuzz') }
-Test-Rejected 'signer ran in source CI' { param($x) $x.jobs[7].conclusion = 'success' }
-Test-Rejected 'publisher ran in source CI' { param($x) $x.jobs[8].conclusion = 'success' }
+Test-Rejected 'signer ran in source CI' { param($x) $x.jobs += [pscustomobject]@{ name = 'release-sign'; status = 'completed'; conclusion = 'success' } }
+Test-Rejected 'publisher ran in source CI' { param($x) $x.jobs += [pscustomobject]@{ name = 'publish-buyer-release'; status = 'completed'; conclusion = 'success' } }
+Test-Rejected 'source workflow evidence missing' { param($x) $x.source_workflow_text = '' }
+Test-Rejected 'source signer definition missing' { param($x) $x.source_workflow_text = $x.source_workflow_text.Replace('  release-sign:', '  release-sign-removed:') }
+Test-Rejected 'source signing jobs are not coordinator-gated' { param($x) $x.source_workflow_text = $x.source_workflow_text.Replace("github.repository == 'Snidget-lab/releases'", "github.repository == 'Snidget-lab/heat-toolkit'") }
+Test-Rejected 'source signer has a source-side production environment' { param($x) $x.source_workflow_text = $x.source_workflow_text -replace '(?m)^  release-sign:', "  release-sign:`n    environment:`n      name: production-release" }
 Test-Rejected 'candidate artifact is missing' { param($x) $x.artifacts = @() }
 Test-Rejected 'candidate artifact is duplicated' { param($x) $x.artifacts = @($x.artifacts[0], $x.artifacts[0]) }
 Test-Rejected 'candidate artifact belongs to another run' { param($x) $x.artifacts[0].workflow_run.id = 987654322 }
@@ -185,4 +204,4 @@ Test-Rejected 'source workflow run id is missing' { param($x) $x.workflow_runs[0
 Test-Rejected 'source workflow run attempt is missing' { param($x) $x.workflow_runs[0].run_attempt = $null }
 Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 40 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 44 fail-closed cases).'
