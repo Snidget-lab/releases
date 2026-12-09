@@ -99,12 +99,12 @@ archive.
    merged-PR review evidence, exact CI, candidate artifact and separate buyer
    feed binding. It does not require source branch protection. It does not build, sign, or publish. Its source-read App
    private key is environment-scoped: preflight uses `source-read`, while the
-   post-approval recheck uses `production-sign`; it is never a repository or
+   post-approval signing recheck uses `production-sign` and the final pre-publication recheck uses `production-publish`; it is never a repository or
    caller-passed reusable-workflow secret.
 2. A secret-free builder was added by commit
    `7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0` in source draft
    [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), currently
-   at head `536d4153ed637aa1189339218e3ec65671523de6`. The PR is not merged and
+   at head `feb556a165dd2d33c510069857356a96014dc172`. The PR is not merged and
    the job has not run on `main`. It is gated to a push on `main`, all
    six required source checks, and the non-secret
    `HEAT3_PRIVATE_CANDIDATE_BUILD_ENABLED=true` repository variable. It
@@ -221,9 +221,9 @@ No production key was used. These fixtures do not establish Windows
 trusted-publisher reputation; owner-approved production certificate pins and
 the remaining source, reviewer, and environment gates are still required.
 
-Archive-index schema 4 now records the source run attempt, source artifact ID,
-and GitHub artifact digest alongside the source commit and run ID. It also
-records the coordinator commit and source candidate-index digest. Coordinator
+Archive-index schema 4 records the source run attempt, source artifact ID,
+GitHub artifact digest, coordinator commit, source candidate-index digest, and
+the exact buyer repository and canonical release URL. Coordinator
 provenance identifies a verified source candidate artifact; it does not claim
 that the coordinator checked out or built the source tree. The private archive
 validator rejects incomplete or malformed lineage before any network request. Exact PR run
@@ -250,18 +250,18 @@ environment protection prevents the workflow operator from approving their
 own job; the actual independent reviewer still needs to be captured in release
 evidence.
 
-The live source state is not release-eligible. Source `main` remains at
+The live source state is not release-eligible. Source `main` remains unprotected under the current plan at
 `4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
 [38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)
 failed at `rust-client / Check source hygiene`. Draft source PR #153 remains at
 `bcd492f67896eb6cee418b56cce9bf45c6f0fa09`; draft PR #154 is at
-`536d4153ed637aa1189339218e3ec65671523de6` and includes a merge of current
+`feb556a165dd2d33c510069857356a96014dc172` and includes a merge of current
 `main`. Exact-head PR run
 [48240438174](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48240438174)
 passed all six required checks, including `rust-client` source hygiene and
 `hostile-input-fuzz`. Its buyer regressions, STEP importer fixtures, unsigned
 release guards, and MSI install/upgrade/uninstall smoke passed. The optional
-Keygen CE checks were skipped. This green PR run is not a protected-main run:
+Keygen CE checks were skipped. This green PR run is not a post-merge `main` push run:
 the candidate builder, source signer, and publisher were skipped, and no
 eligible candidate artifact exists. The eligibility gate rejects current
 `main` and the unmerged candidate.
@@ -520,7 +520,7 @@ versions and conflicting tags or assets, resumes only an exact matching draft,
 and reads back the complete asset names, sizes, and digests before treating a
 release as complete. Exact retries are read-only.
 
-The buyer publisher's fixtures simulate `GITHUB_ACTIONS=true` and require the
+The buyer publisher's fixtures simulate `GITHUB_ACTIONS=true`, re-read the signed private archive inventory immediately before publication, and require the
 reserved fixture Product ID, the fake `api.github.test` origin, and an
 in-memory mocked HTTP function. This keeps fixture execution network-free on
 both developer machines and CI. Exact-head Blacksmith Windows PR run
