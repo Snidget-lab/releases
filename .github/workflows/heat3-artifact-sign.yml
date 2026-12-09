@@ -8,6 +8,9 @@ on:
       - 'tools/release/prepare-private-archive.ps1'
       - 'tools/release/publish-private-archive.ps1'
       - 'tools/release/test-private-archive.ps1'
+      - 'tools/release/build-package-layout-fixture.ps1'
+      - 'tools/release/heat3-package-layout.wxs'
+      - 'tools/release/test-package-layout.ps1'
   push:
     branches:
       - main
@@ -17,6 +20,9 @@ on:
       - 'tools/release/prepare-private-archive.ps1'
       - 'tools/release/publish-private-archive.ps1'
       - 'tools/release/test-private-archive.ps1'
+      - 'tools/release/build-package-layout-fixture.ps1'
+      - 'tools/release/heat3-package-layout.wxs'
+      - 'tools/release/test-package-layout.ps1'
 
 permissions:
   contents: read
@@ -57,3 +63,7 @@ jobs:
       - name: Run private archive and mocked uploader fixtures
         shell: pwsh
         run: pwsh -NoLogo -NoProfile -File tools/release/test-private-archive.ps1
+
+      - name: Build and inspect buyer/seller MSI and ZIP fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-package-layout.ps1

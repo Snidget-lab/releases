@@ -109,6 +109,16 @@ buyer and seller PE fixtures. Local Rust 1.90 checks pass, and exact PR run
 passed on coordinator commit `9cd3a3ac634ce40061a85b8659920a191911ca58`.
 Production signing, packaging, and archive upload remain separate gates.
 
+Coordinator-owned WiX package layout now has a credential-free fixture check.
+It builds separate buyer and seller MSI files with the pinned WiX 3.14.1
+layout, puts the buyer update helper only in the buyer MSI, packages each
+application and integrity-sidecar pair into a separate ZIP, then extracts the
+MSI payloads with `dark.exe` and compares their exact bytes to the inputs. The
+fixture runs locally on Windows and is included in the Blacksmith Windows
+tooling job. It uses synthetic bytes and does not sign executables or MSI
+files, create a signed update manifest or provenance, or produce an archive
+accepted by the private-archive preparer. Those production steps remain gated.
+
 Archive-index schema 3 now records the source run attempt, source artifact ID,
 and GitHub artifact digest alongside the source commit and run ID. It also
 records the coordinator commit and source candidate-index digest. Coordinator
