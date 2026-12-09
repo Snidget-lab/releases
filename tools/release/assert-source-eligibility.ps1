@@ -138,11 +138,11 @@ function Assert-SourceSigningJobsDisabled([object]$State) {
     }
     foreach ($name in @('release-sign', 'publish-buyer-release')) {
         $escapedName = [regex]::Escape($name)
-        $headerPattern = "(?m)^  $escapedName:\s*$"
+        $headerPattern = "(?m)^  ${escapedName}:\s*$"
         if ([regex]::Matches($workflowText, $headerPattern).Count -ne 1) {
             throw "Source workflow must define exactly one '$name' job."
         }
-        $blockPattern = "(?ms)^  $escapedName:\s*\r?\n(?<body>.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\z)"
+        $blockPattern = "(?ms)^  ${escapedName}:\s*\r?\n(?<body>.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\z)"
         $match = [regex]::Match($workflowText, $blockPattern)
         if (-not $match.Success) { throw "Source workflow job '$name' could not be inspected." }
         $block = $match.Groups['body'].Value
@@ -199,7 +199,7 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
     }
     Assert-SourceSigningJobsDisabled -State $State
 
-        if ([string]$run.id -cnotmatch '^[1-9][0-9]{0,18}\z' -or
+    if ([string]$run.id -cnotmatch '^[1-9][0-9]{0,18}\z' -or
         [string]$run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}\z') {
         throw 'The exact source run ID or attempt is missing or noncanonical.'
     }
