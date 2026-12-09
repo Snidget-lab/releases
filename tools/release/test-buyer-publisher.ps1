@@ -55,7 +55,7 @@ function New-Fixture([string]$Root) {
     $manifestPath = Join-Path $buyer 'update-manifest-v1.json'
     & $signer sign --msi $msiPath --manifest $manifestPath --product-id $productId --version $version `
         --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
-        --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
+        --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the synthetic buyer update manifest.' }
 
     $records = foreach ($name in @($msiName, $zipName, 'update-manifest-v1.json')) {
@@ -155,7 +155,7 @@ function New-Fixture([string]$Root) {
     $signaturePath = Join-Path $archive 'archive-index.sig.json'
     & $signer sign-archive-index --index $indexPath --signature $signaturePath --product-id $productId `
         --version $version --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
-        --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
+        --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not sign the synthetic private archive index.' }
     return [pscustomobject]@{
         Stage = $stage; Archive = $archive; Buyer = $buyer; ProductId = $productId; Version = $version
