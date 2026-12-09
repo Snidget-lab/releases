@@ -508,7 +508,8 @@ function Assert-PrivateArchiveInventory([object]$Index, [object]$Bundles, [strin
         $release.target_commitish -cne 'main' -or $release.draft -ne $true -or $release.prerelease -ne $true) {
         throw 'Private archive release identity or unpublished state changed before buyer publication.'
     }
-    [void](Assert-ArchiveAssetMetadata @($release.assets) $Index $Bundles $IndexPath $SignaturePath)
+    $remoteAssets = @($release.assets)
+    [void](Assert-ArchiveAssetMetadata $remoteAssets $Index $Bundles $IndexPath $SignaturePath)
     Verify-IndexSignature $IndexPath $SignaturePath $Index
 }
 
@@ -544,7 +545,10 @@ function Invoke-Publication([object]$Validated) {
     $allowedRootFiles = @('README.md','LICENSE','SECURITY.md')
     if ($tree.truncated -ne $false -or $treeEntries.Count -ne 3 -or
         @($treeEntries | Where-Object { $_.type -cne 'blob' -or $_.path -cnotin $allowedRootFiles }).Count -gt 0 -or
-        @($allowedRootFiles | Where-Object { @($treeEntries | Where-Object path -CEQ $_).Count -ne 1 }).Count -gt 0) {
+        @($allowedRootFiles | Where-Object {
+            $expectedPath = $_
+            @($treeEntries | Where-Object { $_.path -ceq $expectedPath }).Count -ne 1
+        }).Count -gt 0) {
         throw 'Buyer feed contains non-allowlisted source, workflow or coordinator content; only minimal public documentation is permitted.'
     }
     $version = [string]$Validated.Index.version
