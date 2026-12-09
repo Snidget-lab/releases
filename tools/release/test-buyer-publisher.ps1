@@ -295,7 +295,13 @@ function Invoke-Publisher([object]$Fixture, [string]$Mode, [switch]$FixtureMode)
     }
     if ($Mode -eq 'Prepare') { $arguments.PrivateArchiveReleaseId = '9001' }
     if ($FixtureMode) { $arguments.ApiRoot = 'https://api.github.test' }
-    & $publisher @arguments
+    $previousGithubActions = [Environment]::GetEnvironmentVariable('GITHUB_ACTIONS', 'Process')
+    if ($FixtureMode) { $env:GITHUB_ACTIONS = 'true' }
+    try { & $publisher @arguments }
+    finally {
+        if ($null -eq $previousGithubActions) { Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue }
+        else { $env:GITHUB_ACTIONS = $previousGithubActions }
+    }
 }
 
 try {

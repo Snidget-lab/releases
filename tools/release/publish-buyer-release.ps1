@@ -44,9 +44,9 @@ function Assert-ApiRoot {
         throw 'GitHub API transport must use an HTTPS origin without user information or query data.'
     }
     if ($FixtureOnly) {
-        if ($env:GITHUB_ACTIONS -ceq 'true' -or $uri.Host -cne 'api.github.test' -or
+        if ($uri.Host -cne 'api.github.test' -or
             $ExpectedProductId -cne '00000000000000000000000000000001') {
-            throw 'Fixture publication is limited to the reserved fixture product and fake API origin outside Actions.'
+            throw 'Fixture publication is limited to the reserved fixture product and fake API origin.'
         }
     } elseif ($uri.Host -cne 'api.github.com') {
         throw 'Production GitHub API calls are limited to api.github.com.'
@@ -628,11 +628,11 @@ if ($ExpectedProductId -cnotmatch '^(?!0{32}$)[0-9a-f]{32}$' -or
     throw 'Expected product identity or trust fingerprints are not canonical.'
 }
 if ($FixtureOnly) {
-    if ($ExpectedProductId -cne '00000000000000000000000000000001' -or $env:GITHUB_ACTIONS -ceq 'true') {
-        throw 'Fixture-only publisher paths are limited to the reserved fixture Product ID outside Actions.'
-    }
-    if ($Mode -eq 'Publish' -and (Get-Command Invoke-WebRequest).CommandType -ne 'Function') {
-        throw 'Fixture publication requires an in-memory mocked HTTP function.'
+    $httpCommand = Get-Command Invoke-WebRequest -ErrorAction SilentlyContinue
+    if ($ExpectedProductId -cne '00000000000000000000000000000001' -or
+        $ApiRoot -cne 'https://api.github.test' -or
+        $null -eq $httpCommand -or $httpCommand.CommandType -ne 'Function') {
+        throw 'Fixture-only paths require the reserved Product ID, fake API origin, and mocked HTTP transport.'
     }
 }
 if (-not (Test-Path -LiteralPath $StageDirectory)) { New-Item -ItemType Directory -Path $StageDirectory -ErrorAction Stop | Out-Null }
