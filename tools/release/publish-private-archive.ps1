@@ -213,6 +213,7 @@ function Assert-ArchiveInput([string]$Directory) {
         --signature $signatureFiles[0].FullName `
         --product-id ([string]$index.product_id) `
         --version ([string]$index.version) `
+        --repository $BuyerRepository `
         --keyring $UpdatePublicKeyring `
         --keyring-fingerprint $UpdateKeyringFingerprint `
         --primary-key-id $UpdateManifestKeyId `
