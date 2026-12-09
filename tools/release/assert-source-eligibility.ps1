@@ -36,7 +36,7 @@ function Assert-BuyerFeedBinding([object]$State) {
     $name = [string]$State.buyer_feed.repository_name
     $url = [string]$State.buyer_feed.url
     if ($name -cnotmatch '^[A-Za-z0-9._-]{1,100}$' -or
-        $name -cin @('releases', 'private-releases', 'heat-toolkit')) {
+        $name.ToLowerInvariant() -cin @('releases', 'private-releases', 'heat-toolkit')) {
         throw 'A separate buyer-only repository name must be explicitly configured; coordinator, source and archive repositories are forbidden.'
     }
     $fullName = "Snidget-lab/$name"
