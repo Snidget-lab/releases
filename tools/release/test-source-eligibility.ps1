@@ -181,6 +181,8 @@ Test-Rejected 'newer exact-SHA main run failed' {
     $latest.updated_at = '2026-12-09T12:00:00Z'
     $x.workflow_runs = @($x.workflow_runs[0], $latest)
 }
+Test-Rejected 'source workflow run id is missing' { param($x) $x.workflow_runs[0].id = $null }
+Test-Rejected 'source workflow run attempt is missing' { param($x) $x.workflow_runs[0].run_attempt = $null }
 Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 38 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 40 fail-closed cases).'
