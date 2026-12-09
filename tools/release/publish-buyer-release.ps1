@@ -174,6 +174,7 @@ function Verify-IndexSignature([string]$IndexPath, [string]$SignaturePath, [obje
     & $UpdateManifestVerifierPath verify-archive-index `
         --index $IndexPath --signature $SignaturePath `
         --product-id $Index.product_id --version $Index.version `
+        --repository $BuyerRepository `
         --keyring $UpdatePublicKeyring --keyring-fingerprint $UpdateKeyringFingerprint `
         --primary-key-id $UpdateManifestKeyId `
         --allowed-url-rules $script:AllowedUrlRules
@@ -382,6 +383,7 @@ function Assert-BuyerPayload([object]$Index, [string]$BuyerDirectory, [string]$Z
 
     & $UpdateManifestVerifierPath verify --msi $msiPath --manifest $manifestPath `
         --product-id $Index.product_id --version $version `
+        --repository $BuyerRepository `
         --keyring $UpdatePublicKeyring --keyring-fingerprint $UpdateKeyringFingerprint `
         --primary-key-id $UpdateManifestKeyId --allowed-url-rules $script:AllowedUrlRules
     if ($LASTEXITCODE -ne 0) { throw 'Buyer update manifest signature or product URL verification failed.' }
@@ -418,6 +420,7 @@ function Assert-BuyerPayload([object]$Index, [string]$BuyerDirectory, [string]$Z
         }
         & $ArtifactVerifierPath verify --binary (Join-Path $payloadDirectory 'heat3_povorotnik.exe') `
             --application buyer --product-id $Index.product_id --version $version `
+        --repository $BuyerRepository `
             --public-keys $BuyerArtifactPublicKeys --fingerprint $BuyerArtifactKeyFingerprint
         if ($LASTEXITCODE -ne 0) { throw 'Buyer executable integrity signature verification failed.' }
         [Environment]::SetEnvironmentVariable('HEAT3_CODESIGN_SELF_SIGNED', '1', 'Process')
