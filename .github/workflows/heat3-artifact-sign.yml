@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
       - 'tools/release/heat3-artifact-sign/**'
+      - 'tools/release/heat3-update-manifest/**'
       - 'tools/release/prepare-private-archive.ps1'
       - 'tools/release/publish-private-archive.ps1'
       - 'tools/release/test-private-archive.ps1'
@@ -17,6 +18,7 @@ on:
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
       - 'tools/release/heat3-artifact-sign/**'
+      - 'tools/release/heat3-update-manifest/**'
       - 'tools/release/prepare-private-archive.ps1'
       - 'tools/release/publish-private-archive.ps1'
       - 'tools/release/test-private-archive.ps1'
@@ -59,6 +61,22 @@ jobs:
       - name: Run unit and CLI contract tests
         shell: pwsh
         run: cargo test --manifest-path tools/release/heat3-artifact-sign/Cargo.toml --locked
+
+      - name: Check update manifest signer formatting
+        shell: pwsh
+        run: cargo fmt --manifest-path tools/release/heat3-update-manifest/Cargo.toml --all -- --check
+
+      - name: Run update manifest signer Clippy
+        shell: pwsh
+        run: cargo clippy --manifest-path tools/release/heat3-update-manifest/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Run update manifest signer protocol tests
+        shell: pwsh
+        run: cargo test --manifest-path tools/release/heat3-update-manifest/Cargo.toml --locked
+
+      - name: Check update manifest signer CLI help
+        shell: pwsh
+        run: cargo run --manifest-path tools/release/heat3-update-manifest/Cargo.toml --locked -- --help
 
       - name: Run private archive and mocked uploader fixtures
         shell: pwsh

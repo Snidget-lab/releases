@@ -258,3 +258,29 @@ No production secrets were read or created. No production signing job ran. The
 public repository has no production tags or releases. Do not start production
 signing or publication until the remaining review, trust, and Windows acceptance
 gates are recorded as passed.
+
+## Coordinator update-manifest v1 signer
+
+`tools/release/heat3-update-manifest` now contains an offline coordinator Rust CLI
+that signs and verifies a schema-1 buyer update manifest against the exact MSI
+bytes, a pinned public update keyring, Product ID, stable version, and
+product-scoped GitHub release URL. The signing seed is loaded only from a named
+environment variable; the crate has no GitHub client or publication behavior.
+Its isolated Windows CI checks format, Clippy, tests, and CLI help, without
+production credentials.
+
+The buyer repository is named `releases`, so the buyer's GitHub URL path has
+two consecutive `releases` segments. Both signer and client policy must pin
+`github.com|/Snidget-lab/releases/releases/`; the shorter
+`github.com|/Snidget-lab/releases/` rule is rejected by the source verifier.
+A synthetic manifest signed by the coordinator crate was accepted by the
+source manifest signer and its runtime verifier from source SHA
+`be538b81f8a8c18dc664cc9d43dd53c3a2266fff`. This used only a temporary random
+fixture key and a synthetic MSI; the fixture files and local Cargo outputs were
+removed afterward.
+
+This crate remains a standalone capability: neither protected signing nor the
+post-approval workflow invokes it, and there is no release-eligible source
+artifact or owner-approved production update key yet. No production key was
+used, and no signing, upload, tag, or release was performed. Exact-head
+Blacksmith CI for this change is pending.
