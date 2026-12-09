@@ -123,6 +123,25 @@ passed on coordinator commit `9566705bacde6ccfecea6244355b53c40d088916`,
 including the Rust signer checks, private archive fixtures, and WiX package
 content inspection.
 
+Coordinator tooling now includes `tools/release/sign-authenticode.ps1` and a
+Windows SIP/PKCS#7 verifier pinned to an explicit per-product certificate
+SHA-256. Signing checks the code-signing EKU, imports the PFX with ephemeral key
+storage, refuses existing signatures, and clears the process PFX variables;
+verification checks the embedded SHA-256 file digest against the selected
+buyer or seller pin without installing a certificate in Trusted Root. The
+credential-free test uses temporary random self-signed certificates and a
+benign synthetic Windows PE, builds separate buyer/seller MSI and ZIP fixtures,
+signs the individual EXE/MSI files, and verifies the EXEs contained in each ZIP.
+It also rejects a changed file, mismatched pin, and attempt to overwrite a
+signature. The ZIP container itself is not Authenticode-signed. The test removes
+its temporary signing certificates and fixture directory. Exact draft PR run
+[48216157060](https://github.com/Snidget-lab/releases/actions/runs/48216157060)
+passed on coordinator commit `6a4236839c6d281fa4bb037b985db51fcf3dee0e`,
+including this new Windows fixture step. This does not connect signing to the
+protected release workflow or establish Windows trusted-publisher reputation;
+an owner-approved production certificate pin and the remaining source,
+reviewer, and environment gates are still required. No production key was used.
+
 Archive-index schema 3 now records the source run attempt, source artifact ID,
 and GitHub artifact digest alongside the source commit and run ID. It also
 records the coordinator commit and source candidate-index digest. Coordinator
