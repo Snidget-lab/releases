@@ -224,8 +224,8 @@ $archiveHttpMock = {
     }
     if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases/branches/main') {
         $global:ArchiveMockState.BranchReads++
-        $protected = $true
-        if ($global:ArchiveMockState.Mode -ceq 'branch-unprotected') { $protected = $false }
+        $protected = $false
+        if ($global:ArchiveMockState.Mode -ceq 'branch-protected') { $protected = $true }
         if ($global:ArchiveMockState.BranchReads -ge 2 -and $global:ArchiveMockState.Mode -ceq 'branch-unprotected-after-upload') { $protected = $false }
         return (& $global:ArchiveMockResponseBuilder 200 ([pscustomobject]@{
             name = 'main'
@@ -317,6 +317,16 @@ function Test-ArchiveUploadRejected([string]$Name, [string]$Mode, [string]$Archi
     Write-Output "REJECTED as expected: $Name"
 }
 
+function Test-ArchiveUploadAccepted([string]$Name, [string]$Mode, [string]$ArchiveDirectory) {
+    Set-ArchiveApiMock -Mode $Mode -ArchiveDirectory $ArchiveDirectory
+    Invoke-MockedArchivePublish -ArchiveDirectory $ArchiveDirectory
+    if ($global:ArchiveMockState.RepositoryReads -ne 2 -or $global:ArchiveMockState.BranchReads -ne 2 -or
+        $global:ArchiveMockState.Uploads -ne 4 -or -not $global:ArchiveMockState.CreatedRelease) {
+        throw "Expected private archive uploader to accept '$Name' with exact post-upload readback."
+    }
+    Write-Output "ACCEPTED as expected: $Name"
+}
+
 try {
     $valid = Copy-PristineFixture 'valid'
     Add-Checksums $valid.Buyer
@@ -390,16 +400,13 @@ try {
     Set-ArchiveApiMock -Mode 'valid' -ArchiveDirectory $output
     Invoke-MockedArchivePublish -ArchiveDirectory $output
     if ($global:ArchiveMockState.RepositoryReads -ne 2 -or $global:ArchiveMockState.BranchReads -ne 2 -or $global:ArchiveMockState.Uploads -ne 4) {
-        throw 'Private archive uploader did not re-read destination and branch protection state after uploading every expected asset.'
+        throw 'Private archive uploader did not re-read destination and default branch state after uploading every expected asset.'
     }
     Write-Output 'ACCEPTED mocked private draft upload with post-upload repository and release read-back'
     Test-ArchiveUploadRejected 'new draft targets a different branch' 'create-target-mismatch' $output
     Test-ArchiveUploadRejected 'release target changes after upload' 'final-target-mismatch' $output
-    Test-ArchiveUploadRejected 'archive main is not protected' 'branch-unprotected' $output
-    if ($global:ArchiveMockState.Uploads -ne 0 -or $global:ArchiveMockState.CreatedRelease) {
-        throw 'An unprotected archive main must be rejected before creating a draft release or uploading assets.'
-    }
-    Test-ArchiveUploadRejected 'archive main loses protection after upload' 'branch-unprotected-after-upload' $output
+    Test-ArchiveUploadAccepted 'archive main is unprotected' 'branch-unprotected' $output
+    Test-ArchiveUploadAccepted 'archive main remains unprotected after upload' 'branch-unprotected-after-upload' $output
     Test-ArchiveUploadRejected 'archive repository becomes public after upload' 'repo-public-after-upload' $output
     Test-ArchiveUploadRejected 'archive default branch changes after upload' 'repo-branch-changed-after-upload' $output
     Test-ArchiveUploadRejected 'remote archive digest differs after upload' 'remote-digest-mismatch' $output
