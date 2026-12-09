@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 
 $workflowPath = Join-Path $PSScriptRoot '../../.github/workflows/heat3-production-sign.yml'
-$workflow = Get-Content -LiteralPath $workflowPath -Raw
-$preflightWorkflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/heat3-release-preflight.yml') -Raw
+$workflow = [regex]::Replace((Get-Content -LiteralPath $workflowPath -Raw), "`r`n", "`n")
+$preflightWorkflow = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/heat3-release-preflight.yml') -Raw), "`r`n", "`n")
 $postApproval = [regex]::Match($workflow, '(?ms)^  post-approval-revalidation:\r?\n(?<body>.*?)(?=^\s{2}[A-Za-z0-9_-]+:\r?\n|\z)')
 if (-not $postApproval.Success) { throw 'The protected post-approval production job is missing.' }
 $job = $postApproval.Groups['body'].Value
@@ -28,7 +28,7 @@ foreach ($stepName in $orderedSteps) {
     $lastIndex = $index
 }
 
-if ($workflow -notmatch '(?m)^  actions: read\r?\n  contents: read$' -or
+if ($workflow -notmatch '(?m)^  actions: read\r?\n  contents: read\r?$' -or
     $workflow -match '(?m)^\s+contents: write\s*$' -or
     $workflow -match 'actions/upload-artifact|softprops/action-gh-release|gh release create|create-release') {
     throw 'The production signing workflow must keep the coordinator token read-only and avoid public artifact/release publication.'
