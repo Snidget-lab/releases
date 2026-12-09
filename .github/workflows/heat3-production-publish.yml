@@ -48,6 +48,8 @@ jobs:
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
         run: |
           & .\tools\release\assert-production-environments.ps1
 
@@ -92,6 +94,8 @@ jobs:
           UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
           UPDATE_MANIFEST_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
           BUYER_AUTHENTICODE_PIN: ${{ vars.HEAT3_CODESIGN_CERT_SHA256 }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
           ARTIFACT_VERIFIER_PATH: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-artifact-sign.exe
           UPDATE_MANIFEST_VERIFIER_PATH: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-update-manifest.exe
           AUTHENTICODE_VERIFIER_PATH: tools/release/sign-authenticode.ps1
@@ -109,10 +113,57 @@ jobs:
             -UpdatePublicKeyring $env:UPDATE_PUBLIC_KEYRING `
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID `
+            -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+            -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL `
             -BuyerAuthenticodePin $env:BUYER_AUTHENTICODE_PIN `
             -ArtifactVerifierPath $env:ARTIFACT_VERIFIER_PATH `
             -UpdateManifestVerifierPath $env:UPDATE_MANIFEST_VERIFIER_PATH `
             -AuthenticodeVerifierPath $env:AUTHENTICODE_VERIFIER_PATH
+
+
+      - name: Create a fresh source-read-only App token for final admission
+        id: source-read-final
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HEAT3_SOURCE_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HEAT3_SOURCE_READ_APP_PRIVATE_KEY }}
+          owner: Snidget-lab
+          repositories: heat-toolkit
+          permission-actions: read
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Revalidate exact source main, independent PR approval and candidate artifact before publication
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ steps.source-read-final.outputs.token }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
+          STAGE_DIRECTORY: ${{ runner.temp }}/heat3-buyer-publish
+        run: |
+          $indexPath = Join-Path $env:STAGE_DIRECTORY 'archive\archive-index.json'
+          if (-not (Test-Path -LiteralPath $indexPath -PathType Leaf)) {
+            throw 'The signed private archive index is missing before final source admission.'
+          }
+          $index = Get-Content -LiteralPath $indexPath -Raw | ConvertFrom-Json -ErrorAction Stop
+          $expectedBuyerRepository = "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY"
+          if ($index.buyer_repository -cne $expectedBuyerRepository -or
+              $index.buyer_release_url -cne $env:HEAT3_BUYER_FEED_URL) {
+            throw 'The signed archive index does not bind the currently configured buyer-only feed.'
+          }
+          $eligible = & .\tools\release\assert-source-eligibility.ps1 -SourceSha ([string]$index.source_commit)
+          $expected = @{
+            SourceSha = [string]$index.source_commit
+            SourceRunId = [string]$index.source_run_id
+            SourceRunAttempt = [string]$index.source_run_attempt
+            ArtifactId = [string]$index.source_artifact_id
+            ArtifactDigest = [string]$index.source_artifact_digest
+          }
+          foreach ($name in $expected.Keys) {
+            if ([string]$eligible.$name -cne [string]$expected[$name]) {
+              throw "The source admission evidence '$name' no longer matches the signed archive index. Publication is closed."
+            }
+          }
 
       - name: Create a public-repository-only write token after validation
         id: public-release-write-token
@@ -121,13 +172,17 @@ jobs:
           client-id: ${{ vars.HEAT3_PUBLIC_RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.HEAT3_PUBLIC_RELEASE_APP_PRIVATE_KEY }}
           owner: Snidget-lab
-          repositories: releases
+          repositories: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
           permission-contents: write
 
       - name: Publish only buyer allowlisted assets and read back the release
         shell: pwsh
         env:
+          PRIVATE_ARCHIVE_RELEASE_ID: ${{ inputs.private_archive_release_id }}
           HEAT3_PUBLIC_RELEASE_WRITE_TOKEN: ${{ steps.public-release-write-token.outputs.token }}
+          HEAT3_PRIVATE_ARCHIVE_READ_TOKEN: ${{ steps.private-archive-read-token.outputs.token }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
           STAGE_DIRECTORY: ${{ runner.temp }}/heat3-buyer-publish
           EXPECTED_PRODUCT_ID: ${{ vars.HEAT3_OFFLINE_EXPECTED_PRODUCT_ID }}
           LICENSE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_LICENSE_KEYRING_FINGERPRINT }}
@@ -146,6 +201,9 @@ jobs:
           & .\tools\release\publish-buyer-release.ps1 `
             -Mode Publish `
             -StageDirectory $env:STAGE_DIRECTORY `
+            -PrivateArchiveReleaseId $env:PRIVATE_ARCHIVE_RELEASE_ID `
+            -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+            -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL `
             -ExpectedProductId $env:EXPECTED_PRODUCT_ID `
             -LicenseKeyringFingerprint $env:LICENSE_KEYRING_FINGERPRINT `
             -BuyerArtifactPublicKeys $env:BUYER_ARTIFACT_PUBLIC_KEYS `
