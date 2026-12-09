@@ -829,6 +829,14 @@ mod tests {
             validate_profile(&profile),
             Err(ManifestError::InvalidProfile)
         ));
+
+        let (_, mut coordinator_profile) = fixture_key();
+        coordinator_profile.repository = "Snidget-lab/releases".into();
+        coordinator_profile.allowed_url_rules = "github.com|/Snidget-lab/releases/releases/".into();
+        assert!(matches!(
+            validate_profile(&coordinator_profile),
+            Err(ManifestError::InvalidProfile)
+        ));
     }
 
     #[test]
