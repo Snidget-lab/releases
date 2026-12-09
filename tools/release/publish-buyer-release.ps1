@@ -44,7 +44,7 @@ function Assert-RegularDirectory([string]$Path, [string]$Purpose) {
     if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "$Purpose must be a real directory, not a file or link."
     }
-    return [IO.Path]::GetFullPath($item.FullName).TrimEnd('\', '/')
+    return [IO.Path]::GetFullPath($item.FullName).TrimEnd([char[]]@([char]92, [char]47))
 }
 
 function Assert-ApiRoot {
