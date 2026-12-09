@@ -311,6 +311,7 @@ jobs:
             --signature $signature `
             --product-id $env:PRODUCT_ID `
             --version $env:BUYER_VERSION `
+            --repository $buyerRepository `
             --keyring $env:UPDATE_PUBLIC_KEYRING `
             --keyring-fingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             --primary-key-id $env:UPDATE_PRIMARY_KEY_ID `
@@ -321,6 +322,7 @@ jobs:
             --signature $signature `
             --product-id $env:PRODUCT_ID `
             --version $env:BUYER_VERSION `
+            --repository $buyerRepository `
             --keyring $env:UPDATE_PUBLIC_KEYRING `
             --keyring-fingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             --primary-key-id $env:UPDATE_PRIMARY_KEY_ID `
