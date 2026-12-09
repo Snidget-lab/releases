@@ -1,11 +1,21 @@
-# Snidget Lab — выпуски программ
+# Snidget Lab — release coordinator
 
-В разделе [Releases](../../releases) размещаются установщики и сведения об обновлениях программ Snidget Lab. Версии ведутся отдельно для каждой программы по её постоянному Product ID. Формат стабильного тега: `<product-id>-v<major>.<minor>.<patch>`.
+This repository is the public **release-control plane** for Snidget Lab products. It contains coordinator workflows, release tooling and operational documentation. It is **not** a customer download feed.
 
-Программа и её updater выбирают выпуски только со своим Product ID. Общая ссылка GitHub «latest» относится ко всему репозиторию и не служит каналом обновлений отдельной программы.
+## HEAT3 release destinations
 
-Публичный раздел содержит только разрешённые buyer-пакеты соответствующей программы. Закрытые seller-файлы, ключи и dev/fixture-сборки сюда не загружаются.
+HEAT3 keeps three separate roles:
 
-Для HEAT3 выбран публичный buyer coordinator и отдельный приватный архив seller-пакета. Текущая проверка настроек и точный статус маршрута описаны в [production release route](docs/production-release-route.md); этот репозиторий пока не запускает сборку, подпись или публикацию.
+1. `Snidget-lab/releases` — public coordinator only. Do not upload buyer packages or create customer-facing product tags here.
+2. `Snidget-lab/private-releases` — private staging archive for signed buyer and seller bundles. It is not the root of trust.
+3. A separate public buyer-only repository — customer packages, signed update manifests and permitted public documentation only.
 
-Перед установкой убедитесь, что выбраны нужная программа и подходящая для вашей системы версия.
+The buyer-only repository must be explicitly approved and configured through `HEAT3_BUYER_FEED_REPOSITORY` and `HEAT3_BUYER_FEED_URL`. Until then, production preflight fails closed and no buyer package is signed or published. Do not treat this repository's GitHub Releases page as a product update channel.
+
+## Release controls
+
+The coordinator independently verifies the exact source-main commit, its merged PR and fresh independent approval, canonical source CI, candidate artifact identity and digest, protected coordinator ruleset, production environment approvals, signed private archive inventory and the configured buyer destination.
+
+The source and private staging repositories remain private. Their lack of native branch protection on the current GitHub plan is handled through explicit compensating controls; those controls are not represented as equivalent to branch protection.
+
+The current implementation, configuration requirements and exact remaining owner decisions are documented in [the HEAT3 production release route](docs/production-release-route.md).
