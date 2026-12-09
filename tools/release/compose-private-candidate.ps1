@@ -456,13 +456,13 @@ try {
 
     $manifestPath = Join-Path $buyerOutput 'update-manifest-v1.json'
     & $updateSigner sign --msi $buyerMsi --manifest $manifestPath --product-id $ExpectedProductId `
-        --version $candidate.BuyerVersion --keyring $UpdatePublicKeyring `
+        --version $candidate.BuyerVersion --repository $BuyerRepository --keyring $UpdatePublicKeyring `
         --keyring-fingerprint $UpdateKeyringFingerprint --primary-key-id $UpdatePrimaryKeyId `
         --allowed-url-rules $allowedUrlRules `
         --signing-seed-env 'HEAT3_UPDATE_SIGNING_SEED'
     if ($LASTEXITCODE -ne 0) { throw 'Buyer update manifest signing failed.' }
     & $updateSigner verify --msi $buyerMsi --manifest $manifestPath --product-id $ExpectedProductId `
-        --version $candidate.BuyerVersion --keyring $UpdatePublicKeyring `
+        --version $candidate.BuyerVersion --repository $BuyerRepository --keyring $UpdatePublicKeyring `
         --keyring-fingerprint $UpdateKeyringFingerprint --primary-key-id $UpdatePrimaryKeyId `
         --allowed-url-rules $allowedUrlRules
     if ($LASTEXITCODE -ne 0) { throw 'Buyer update manifest verification failed.' }
