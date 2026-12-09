@@ -285,9 +285,9 @@ jobs:
             -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
             -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
-            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID
-             -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
-             -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL
+            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID `
+            -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+            -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL
 
       - name: Sign the exact private archive index
         shell: pwsh
@@ -348,9 +348,9 @@ jobs:
             -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
             -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
-            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID
-             -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
-             -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL ` `
+            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID `
+            -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+            -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL `
             -LocalValidationOnly
 
       - name: Create a private-archive-only App write token
@@ -385,9 +385,9 @@ jobs:
             -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
             -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
-            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID
-             -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
-             -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL
+            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID `
+            -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+            -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL
 
       - name: Record the operator and private staging result
         shell: pwsh
