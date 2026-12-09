@@ -23,7 +23,7 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
     if ($State.main_branch.name -cne 'main' -or $State.main_branch.protected -ne $true) {
         throw 'Source main must be protected by active branch protection or rulesets before release eligibility.'
     }
-    if ($Sha -cnotmatch '^[0-9a-f]{40}$')
+    if ($Sha -cnotmatch '^[0-9a-f]{40}$') {
         throw 'Source SHA must be one full lowercase 40-character commit ID.'
     }
     if ($State.comparison.status -cnotin @('ahead', 'identical') -or
