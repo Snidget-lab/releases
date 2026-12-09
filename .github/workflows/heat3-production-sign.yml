@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Full lowercase commit SHA from the private protected main branch
+        description: Full lowercase commit SHA from the private main branch
         required: true
         type: string
 
@@ -56,6 +56,8 @@ jobs:
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
         run: |
           & .\tools\release\assert-production-environments.ps1
 
@@ -69,12 +71,15 @@ jobs:
           repositories: heat-toolkit
           permission-actions: read
           permission-contents: read
+          permission-pull-requests: read
 
       - name: Recheck that the exact source run and artifact remain eligible
         id: source
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ steps.source-token.outputs.token }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
           EXPECTED_SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
           EXPECTED_SOURCE_RUN_ID: ${{ needs.preflight.outputs.source_run_id }}
           EXPECTED_SOURCE_RUN_ATTEMPT: ${{ needs.preflight.outputs.source_run_attempt }}
@@ -186,6 +191,8 @@ jobs:
           UPDATE_PUBLIC_KEYRING: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING }}
           UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
           UPDATE_PRIMARY_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
           BUYER_AUTHENTICODE_PIN: ${{ vars.HEAT3_CODESIGN_CERT_SHA256 }}
           SELLER_AUTHENTICODE_PIN: ${{ vars.HEAT_LICENSE_MANAGER_CODESIGN_CERT_SHA256 }}
           TEMP: ${{ runner.temp }}
@@ -228,6 +235,8 @@ jobs:
             -UpdatePublicKeyring $env:UPDATE_PUBLIC_KEYRING `
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             -UpdatePrimaryKeyId $env:UPDATE_PRIMARY_KEY_ID `
+             -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+             -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL `
             -ArchiveDate $env:ARCHIVE_DATE `
             -WixRoot $env:WIX `
             -ArtifactSignerPath $artifactSigner `
@@ -255,6 +264,8 @@ jobs:
           SELLER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_SELLER_ARTIFACT_FINGERPRINT }}
           UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
           UPDATE_MANIFEST_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
         run: |
           & .\tools\release\prepare-private-archive.ps1 `
             -BuyerDirectory $env:BUYER_DIR `
@@ -275,6 +286,8 @@ jobs:
             -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID
+             -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+             -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL
 
       - name: Sign the exact private archive index
         shell: pwsh
@@ -287,8 +300,11 @@ jobs:
           UPDATE_PRIMARY_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
           UPDATE_SIGNING_SEED: ${{ secrets.HEAT3_UPDATE_SIGNING_SEED }}
           UPDATE_MANIFEST_SIGNER: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-update-manifest.exe
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
         run: |
           $index = Join-Path $env:ARCHIVE_DIR 'archive-index.json'
+          $buyerRepository = "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY"
+          $allowedUrlRules = "github.com|/$buyerRepository/releases/"
           $signature = Join-Path $env:ARCHIVE_DIR 'archive-index.sig.json'
           & $env:UPDATE_MANIFEST_SIGNER sign-archive-index `
             --index $index `
@@ -298,7 +314,7 @@ jobs:
             --keyring $env:UPDATE_PUBLIC_KEYRING `
             --keyring-fingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             --primary-key-id $env:UPDATE_PRIMARY_KEY_ID `
-            --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/'
+            --allowed-url-rules $allowedUrlRules
           if ($LASTEXITCODE -ne 0) { throw 'Private archive index signing failed.' }
           & $env:UPDATE_MANIFEST_SIGNER verify-archive-index `
             --index $index `
@@ -308,7 +324,7 @@ jobs:
             --keyring $env:UPDATE_PUBLIC_KEYRING `
             --keyring-fingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             --primary-key-id $env:UPDATE_PRIMARY_KEY_ID `
-            --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/'
+            --allowed-url-rules $allowedUrlRules
           if ($LASTEXITCODE -ne 0) { throw 'Private archive index signature verification failed.' }
 
       - name: Validate the private archive locally before creating a write token
@@ -322,6 +338,8 @@ jobs:
           SELLER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_SELLER_ARTIFACT_FINGERPRINT }}
           UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
           UPDATE_MANIFEST_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
         run: |
           & .\tools\release\publish-private-archive.ps1 `
             -ArchiveDirectory $env:ARCHIVE_DIR `
@@ -330,7 +348,9 @@ jobs:
             -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
             -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
-            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID `
+            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID
+             -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+             -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL ` `
             -LocalValidationOnly
 
       - name: Create a private-archive-only App write token
@@ -355,6 +375,8 @@ jobs:
           SELLER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_SELLER_ARTIFACT_FINGERPRINT }}
           UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
           UPDATE_MANIFEST_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
         run: |
           & .\tools\release\publish-private-archive.ps1 `
             -ArchiveDirectory $env:ARCHIVE_DIR `
@@ -364,6 +386,8 @@ jobs:
             -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID
+             -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+             -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL
 
       - name: Record the operator and private staging result
         shell: pwsh
