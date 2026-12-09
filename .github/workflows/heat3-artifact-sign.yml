@@ -12,6 +12,9 @@ on:
       - 'tools/release/build-package-layout-fixture.ps1'
       - 'tools/release/heat3-package-layout.wxs'
       - 'tools/release/test-package-layout.ps1'
+      - 'tools/release/PinnedAuthenticode.cs'
+      - 'tools/release/sign-authenticode.ps1'
+      - 'tools/release/test-pinned-authenticode.ps1'
   push:
     branches:
       - main
@@ -25,6 +28,9 @@ on:
       - 'tools/release/build-package-layout-fixture.ps1'
       - 'tools/release/heat3-package-layout.wxs'
       - 'tools/release/test-package-layout.ps1'
+      - 'tools/release/PinnedAuthenticode.cs'
+      - 'tools/release/sign-authenticode.ps1'
+      - 'tools/release/test-pinned-authenticode.ps1'
 
 permissions:
   contents: read
@@ -85,3 +91,7 @@ jobs:
       - name: Build and inspect buyer/seller MSI and ZIP fixtures
         shell: pwsh
         run: pwsh -NoLogo -NoProfile -File tools/release/test-package-layout.ps1
+
+      - name: Verify pinned Authenticode for synthetic buyer/seller fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-pinned-authenticode.ps1
