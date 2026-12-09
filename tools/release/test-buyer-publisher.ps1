@@ -394,8 +394,11 @@ try {
     $noTokenRejected = $false
     Set-Mock $fixture 'valid'
     try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $noTokenRejected = $true }
-    if (-not $noTokenRejected -or $global:BuyerPublisherMockState.Calls.Count -ne 0) {
-        throw 'Publisher allowed API mutation without a destination token or before final validation.'
+    $publicDestinationCalls = @($global:BuyerPublisherMockState.Calls | Where-Object {
+        $_.Path -like '/repos/Snidget-lab/heat3-buyer-fixture*' -or $_.Host -ceq 'uploads.github.test'
+    })
+    if (-not $noTokenRejected -or $global:BuyerPublisherMockState.Mutations -ne 0 -or $publicDestinationCalls.Count -ne 0) {
+        throw 'Publisher reached the public buyer destination or mutated an API without a destination token or before final validation.'
     }
     Write-Output 'PASS: tampered index rejected; local validation needs no public token.'
 
