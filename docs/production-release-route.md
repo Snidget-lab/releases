@@ -109,6 +109,16 @@ buyer and seller PE fixtures. Local Rust 1.90 checks pass, and exact PR run
 passed on coordinator commit `9cd3a3ac634ce40061a85b8659920a191911ca58`.
 Production signing, packaging, and archive upload remain separate gates.
 
+Archive-index schema 2 now records the source run attempt, source artifact ID,
+and GitHub artifact digest alongside the source commit and run ID. The private
+archive validator rejects incomplete or malformed lineage before any network
+request. Exact PR run
+[48203154146](https://github.com/Snidget-lab/releases/actions/runs/48203154146)
+passed on coordinator commit `d8bd90031b6a7e36f48f4bc393b73fc214ee13f6`,
+including the Windows archive preparation and mocked uploader fixtures. These
+fixtures use synthetic package files and mocked HTTP; they do not prove a live
+source artifact, production package signatures, or private repository access.
+
 `.github/workflows/heat3-production-sign.yml` currently stops at an
 approval-gated input revalidation on a fresh Blacksmith Windows runner. After
 approval it rechecks the exact source run and attempt, downloads the same
