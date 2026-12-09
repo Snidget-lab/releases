@@ -33,7 +33,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100} -ne [PlatformID]::Win32NT) {
+if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100}\z' -or
+    $BuyerRepository.ToLowerInvariant() -cin @('snidget-lab/releases','snidget-lab/private-releases','snidget-lab/heat-toolkit') -or
+    $BuyerReleaseUrl -cne "https://github.com/$BuyerRepository/releases/") {
+    throw 'Buyer update manifest destination must be the separately configured buyer-only repository and canonical release URL.'
+}
+$allowedUrlRules = "github.com|/$BuyerRepository/releases/"
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'HEAT3 candidate composition requires Windows.'
 }
 if ($SourceSha -cnotmatch '^[0-9a-f]{40}$' -or
