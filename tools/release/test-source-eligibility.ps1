@@ -1,7 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $guard = Join-Path $PSScriptRoot 'assert-source-eligibility.ps1'
 $sha = '0123456789abcdef0123456789abcdef01234567'
-$required = @('rust-client','rust-msrv','offline-license-vault','license-admin','hostile-input-fuzz','release-secret-scan')
+$prHead = '11223344556677889900aabbccddeeff00112233'
+$oldHead = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+$required = @('rust-client','rust-msrv','license-admin','offline-license-vault','hostile-input-fuzz','release-secret-scan')
 $jobs = @(
     foreach ($name in $required) {
         [pscustomobject]@{ name = $name; status = 'completed'; conclusion = 'success' }
@@ -13,21 +15,53 @@ $jobs = @(
 $candidateArtifactName = "heat3-private-source-candidate-$sha"
 $state = [pscustomobject]@{
     repository = [pscustomobject]@{ full_name = 'Snidget-lab/heat-toolkit'; private = $true; default_branch = 'main' }
-    main_branch = [pscustomobject]@{ name = 'main'; protected = $true }
+    main_branch = [pscustomobject]@{ name = 'main'; commit = [pscustomobject]@{ sha = $sha }; protected = $false }
     default_branch_sha = $sha
-    comparison = [pscustomobject]@{ status = 'ahead'; behind_by = 0 }
+    source_commit = [pscustomobject]@{
+        author = [pscustomobject]@{ login = 'source-author' }
+        committer = [pscustomobject]@{ login = 'source-committer' }
+    }
+    source_metadata = [pscustomobject]@{ update_destination = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/' }
+    buyer_feed = [pscustomobject]@{
+        repository_name = 'heat3-buyer-fixture'
+        repository_full_name = 'Snidget-lab/heat3-buyer-fixture'
+        url = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
+    }
+    workflow_actor = 'workflow-actor'
+    associated_pull_requests = @([pscustomobject]@{
+        pull_request = [pscustomobject]@{
+            number = 55
+            state = 'closed'
+            merged_at = '2026-12-09T09:00:00Z'
+            base = [pscustomobject]@{ ref = 'main' }
+            head = [pscustomobject]@{ sha = $prHead }
+            user = [pscustomobject]@{ login = 'pr-author' }
+            merged_by = [pscustomobject]@{ login = 'integrator' }
+        }
+        head_commit = [pscustomobject]@{
+            author = [pscustomobject]@{ login = 'head-author' }
+            committer = [pscustomobject]@{ login = 'head-committer' }
+            commit = [pscustomobject]@{ committer = [pscustomobject]@{ date = '2026-12-09T08:00:00Z' } }
+        }
+        reviews = @([pscustomobject]@{
+            state = 'APPROVED'
+            commit_id = $prHead
+            submitted_at = '2026-12-09T08:30:00Z'
+            user = [pscustomobject]@{ login = 'reviewer' }
+        })
+    })
     workflow_runs = @([pscustomobject]@{
         id = 987654321; run_number = 25; run_attempt = 1
         head_sha = $sha; head_branch = 'main'; event = 'push'
         path = '.github/workflows/rust.yml'; status = 'completed'; conclusion = 'success'
-        created_at = '2026-12-09T23:30:00Z'
-        updated_at = '2026-12-08T10:00:00Z'
+        created_at = '2026-12-09T10:30:00Z'
+        updated_at = '2026-12-09T11:00:00Z'
     })
     jobs = $jobs
     artifacts = @([pscustomobject]@{
         id = 135792468; name = $candidateArtifactName; expired = $false
         size_in_bytes = 4096; digest = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-        workflow_run = [pscustomobject]@{ id = 987654321; head_sha = $sha; head_branch = 'main' }
+        workflow_run = [pscustomobject]@{ id = 987654321; head_sha = $sha; head_branch = 'main'; run_attempt = 1 }
     })
 }
 
@@ -52,23 +86,69 @@ if ($eligible.SourceRunId -cne '987654321' -or $eligible.SourceRunAttempt -cne '
     $eligible.SourceSha -cne $sha -or $eligible.ArchiveDate -cne '20261209' -or
     $eligible.ArtifactId -cne '135792468' -or
     $eligible.ArtifactName -cne $candidateArtifactName -or
-    $eligible.ArtifactDigest -cne [string]$state.artifacts[0].digest) {
-    throw 'Source eligibility returned a run or artifact identity different from the validated fixture.'
+    $eligible.ArtifactDigest -cne [string]$state.artifacts[0].digest -or
+    $eligible.SourcePullRequestNumber -cne '55' -or
+    $eligible.IndependentReviewer -cne 'reviewer') {
+    throw 'Source eligibility returned a run, PR or artifact identity different from the validated fixture.'
 }
 $resolvedFromMain = & $guard -FixtureState $state
-if ($resolvedFromMain.SourceSha -cne $sha) { throw 'Source eligibility did not resolve the protected default branch SHA.' }
+if ($resolvedFromMain.SourceSha -cne $sha) { throw 'Source eligibility did not resolve the exact default branch SHA.' }
 $utcBoundary = Copy-State $state
-$utcBoundary.workflow_runs[0].created_at = '2026-12-10T01:30:00+02:00'
+$utcBoundary.workflow_runs[0].created_at = '2026-12-09T12:30:00+02:00'
 $utcEligible = & $guard -SourceSha $sha -FixtureState $utcBoundary
 if ($utcEligible.ArchiveDate -cne '20261209') {
     throw 'Archive date did not use the exact source run timestamp normalized to UTC.'
 }
-Write-Output 'ACCEPTED one exact main push run with six green checks, a successful candidate build, a source-bound artifact, and skipped production jobs'
+Write-Output 'ACCEPTED unprotected private main with exact SHA, merged PR, fresh independent approval, six green checks, successful candidate build, source-bound artifact and skipped source signing/publishing.'
+
 Test-Rejected 'public source repository' { param($x) $x.repository.private = $false }
 Test-Rejected 'wrong default branch' { param($x) $x.repository.default_branch = 'release' }
-Test-Rejected 'unprotected main branch' { param($x) $x.main_branch.protected = $false }
-Test-Rejected 'commit is not on main' { param($x) $x.comparison.status = 'diverged' }
-Test-Rejected 'main advanced beyond source commit' { param($x) $x.comparison.behind_by = 1 }
+Test-Rejected 'source main moved after preflight' {
+    param($x)
+    $moved = 'ffffffffffffffffffffffffffffffffffffffff'
+    $x.default_branch_sha = $moved
+    $x.main_branch.commit.sha = $moved
+}
+Test-Rejected 'direct push without associated PR' { param($x) $x.associated_pull_requests = @() }
+Test-Rejected 'PR not merged into main' {
+    param($x)
+    $x.associated_pull_requests[0].pull_request.state = 'open'
+    $x.associated_pull_requests[0].pull_request.merged_at = $null
+}
+Test-Rejected 'no approval' { param($x) $x.associated_pull_requests[0].reviews = @() }
+Test-Rejected 'approval by PR author only' {
+    param($x) $x.associated_pull_requests[0].reviews[0].user.login = 'pr-author'
+}
+Test-Rejected 'approval by integration actor only' {
+    param($x) $x.associated_pull_requests[0].reviews[0].user.login = 'integrator'
+}
+Test-Rejected 'approval by workflow initiator only' {
+    param($x) $x.associated_pull_requests[0].reviews[0].user.login = 'workflow-actor'
+}
+Test-Rejected 'approval by source commit author only' {
+    param($x) $x.associated_pull_requests[0].reviews[0].user.login = 'source-author'
+}
+Test-Rejected 'stale approval before latest head push' {
+    param($x)
+    $x.associated_pull_requests[0].reviews[0].commit_id = $oldHead
+    $x.associated_pull_requests[0].reviews[0].submitted_at = '2026-12-09T07:59:00Z'
+}
+Test-Rejected 'dismissed approval' {
+    param($x) $x.associated_pull_requests[0].reviews[0].state = 'DISMISSED'
+}
+Test-Rejected 'missing workflow initiator identity' { param($x) $x.workflow_actor = '' }
+Test-Rejected 'missing PR integration identity' { param($x) $x.associated_pull_requests[0].pull_request.merged_by.login = '' }
+Test-Rejected 'missing PR head commit timestamp' { param($x) $x.associated_pull_requests[0].head_commit.commit.committer.date = '' }
+Test-Rejected 'missing buyer feed repository' { param($x) $x.buyer_feed.repository_name = '' }
+Test-Rejected 'buyer feed is the coordinator' {
+    param($x)
+    $x.buyer_feed.repository_name = 'releases'
+    $x.buyer_feed.repository_full_name = 'Snidget-lab/releases'
+    $x.buyer_feed.url = 'https://github.com/Snidget-lab/releases/releases/'
+    $x.source_metadata.update_destination = 'https://github.com/Snidget-lab/releases/releases/'
+}
+Test-Rejected 'buyer feed URL differs from repository' { param($x) $x.buyer_feed.url = 'https://github.com/Snidget-lab/other/releases/' }
+Test-Rejected 'source metadata does not bind the buyer feed' { param($x) $x.source_metadata.update_destination = $null }
 Test-Rejected 'no exact-SHA main push run' { param($x) $x.workflow_runs = @() }
 Test-Rejected 'PR run instead of main push run' { param($x) $x.workflow_runs[0].event = 'pull_request' }
 Test-Rejected 'wrong source workflow file' { param($x) $x.workflow_runs[0].path = '.github/workflows/other.yml' }
@@ -81,6 +161,7 @@ Test-Rejected 'candidate artifact is missing' { param($x) $x.artifacts = @() }
 Test-Rejected 'candidate artifact is duplicated' { param($x) $x.artifacts = @($x.artifacts[0], $x.artifacts[0]) }
 Test-Rejected 'candidate artifact belongs to another run' { param($x) $x.artifacts[0].workflow_run.id = 987654322 }
 Test-Rejected 'candidate artifact belongs to another commit' { param($x) $x.artifacts[0].workflow_run.head_sha = ('f' * 40) }
+Test-Rejected 'candidate artifact belongs to another attempt' { param($x) $x.artifacts[0].workflow_run.run_attempt = 2 }
 Test-Rejected 'candidate artifact has no GitHub digest' { param($x) $x.artifacts[0].digest = '' }
 Test-Rejected 'candidate artifact exceeds the size limit' { param($x) $x.artifacts[0].size_in_bytes = 1073741825 }
 Test-Rejected 'candidate artifact expired' { param($x) $x.artifacts[0].expired = $true }
@@ -90,9 +171,9 @@ Test-Rejected 'newer exact-SHA main run failed' {
     $latest.id = 987654322
     $latest.run_number = 26
     $latest.conclusion = 'failure'
-    $latest.updated_at = '2026-12-08T11:00:00Z'
+    $latest.updated_at = '2026-12-09T12:00:00Z'
     $x.workflow_runs = @($x.workflow_runs[0], $latest)
 }
 Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 23 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 33 fail-closed cases).'
