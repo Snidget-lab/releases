@@ -282,7 +282,7 @@ Add-Type -Path $Source -CompilerParameters $parameters
         '--version', '2.0.0', '--keyring', $credentials.HEAT3_UPDATE_PUBLIC_KEYRING,
         '--keyring-fingerprint', $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT,
         '--primary-key-id', $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID,
-        '--allowed-url-rules', 'github.com|/Snidget-lab/releases/releases/')
+        '--allowed-url-rules', 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/')
     & $updateSigner @updateVerify | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Final synthetic buyer update manifest verification failed.' }
     Write-Output 'PASS: composer emitted separate fixture-only buyer and seller packages, verified signatures, update manifest, provenance, checksums, and rejected fixture input from production validation and private archive creation.'
