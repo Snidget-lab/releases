@@ -66,7 +66,9 @@ $state = [pscustomobject]@{
 }
 
 function Copy-State([object]$Value) {
-    return ($Value | ConvertTo-Json -Depth 30 | ConvertFrom-Json)
+    # Preserve ISO timestamp strings; ConvertFrom-Json may coerce them to local DateTime values.
+    $serialized = [System.Management.Automation.PSSerializer]::Serialize($Value, 30)
+    return [System.Management.Automation.PSSerializer]::Deserialize($serialized)
 }
 function Test-Rejected([string]$Name, [scriptblock]$Mutation, [string]$CandidateSha = $sha) {
     $candidate = Copy-State $state
