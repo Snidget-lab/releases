@@ -143,7 +143,7 @@ function Invoke-Prepare([object]$Fixture, [string]$Output, [string]$Sha = $sourc
             --keyring $updatePublicKeyring `
             --keyring-fingerprint $updateKeyringFingerprint `
             --primary-key-id $updateManifestKeyId `
-            --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' `
+            --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' `
             --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED'
         if ($LASTEXITCODE -ne 0) { throw 'Could not sign the synthetic private archive index.' }
     }
