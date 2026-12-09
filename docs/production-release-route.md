@@ -29,9 +29,11 @@ archive.
    private key is environment-scoped: preflight uses `source-read`, while the
    post-approval recheck uses `production-sign`; it is never a repository or
    caller-passed reusable-workflow secret.
-2. A secret-free builder has been added in source draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154),
-   head `7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0`, but the PR is not merged
-   and the job has not run on `main`. It is gated to a push on `main`, all
+2. A secret-free builder was added by commit
+   `7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0` in source draft
+   [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), currently
+   at head `536d4153ed637aa1189339218e3ec65671523de6`. The PR is not merged and
+   the job has not run on `main`. It is gated to a push on `main`, all
    six required source checks, and the non-secret
    `HEAT3_PRIVATE_CANDIDATE_BUILD_ENABLED=true` repository variable. It
    builds unsigned production-profile buyer, update-helper and seller EXEs
@@ -155,31 +157,37 @@ mocked uploader fixtures on Windows. These fixtures use synthetic package
 files and mocked HTTP; they do not prove a live source artifact, production
 package signatures, or private repository access.
 
-`.github/workflows/heat3-production-sign.yml` currently stops at an
-approval-gated input revalidation on a fresh Blacksmith Windows runner. After
-approval it rechecks the exact source run and attempt, downloads the same
-artifact ID with GitHub digest enforcement, and compares the candidate index,
-Product ID, and versions with preflight outputs. Its run summary records the
-operator and coordinator run ID, without copying private artifact identifiers
-into the summary. This gate intentionally has no signing,
-packaging, private-archive write, tag, or public-publish step. GitHub's
+`.github/workflows/heat3-production-sign.yml` now implements the protected
+private signing/staging transition. After `production-sign` approval, a fresh
+Blacksmith Windows runner revalidates the exact source run, attempt, artifact
+ID, and GitHub digest; builds only coordinator-owned signing tools; composes
+and validates separate buyer/seller packages; then uploads the signed bundles
+to an unpublished private-archive draft using an archive-scoped token. It has
+no public-repository write token, public tag, or buyer publication step. Its
+credential-free fixture run
+[48229157740](https://github.com/Snidget-lab/releases/actions/runs/48229157740)
+passed on coordinator commit `3a06983b8e1c6cdcce2e0bb6687f48702193ad9a`.
+The production workflow has not been dispatched with production inputs, so no
+production signing or credentialed archive upload has occurred. GitHub's
 environment protection prevents the workflow operator from approving their
-own job; the actual reviewer still needs to be captured in release evidence.
+own job; the actual independent reviewer still needs to be captured in release
+evidence.
 
 The live source state is not release-eligible. Source `main` remains at
 `4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
 [38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)
-failed at `rust-client / Check source hygiene`. Draft source PR #154 at
-`be538b81f8a8c18dc664cc9d43dd53c3a2266fff` is not merged. Exact push run
-[48194953080](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48194953080)
-and exact PR run
-[48194964781](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48194964781)
-both completed successfully with all six required checks, including
-`hostile-input-fuzz` and `rust-client`.
-The candidate builder, source signer,
-and publisher are skipped. These are feature-branch runs, not a
-protected-main run, and no eligible candidate artifact exists. The eligibility
-gate rejects the current main and the unmerged candidate.
+failed at `rust-client / Check source hygiene`. Draft source PR #153 remains at
+`bcd492f67896eb6cee418b56cce9bf45c6f0fa09`; draft PR #154 is at
+`536d4153ed637aa1189339218e3ec65671523de6` and includes a merge of current
+`main`. Exact-head PR run
+[48240438174](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48240438174)
+passed all six required checks, including `rust-client` source hygiene and
+`hostile-input-fuzz`. Its buyer regressions, STEP importer fixtures, unsigned
+release guards, and MSI install/upgrade/uninstall smoke passed. The optional
+Keygen CE checks were skipped. This green PR run is not a protected-main run:
+the candidate builder, source signer, and publisher were skipped, and no
+eligible candidate artifact exists. The eligibility gate rejects current
+`main` and the unmerged candidate.
 The archive currently has Actions disabled. The coordinator must use a
 repository-scoped credential for private archive access; it must not enable an
 archive workflow or grant the archive token access to unrelated repositories.
@@ -223,14 +231,17 @@ repository is still private and targets `main` after upload, and verifies that
 the draft still targets `main` and remains unpublished. Error and success logs
 do not print the private source run identity or archive tag. Local fixtures and
 mocked HTTP contract checks pass; the credentialed transport has not been
-exercised. The protected production-sign workflow now invokes it only after
+exercised. The protected production-sign workflow invokes it only after
 live source-eligibility revalidation, package composition, and local archive
-validation, using an archive-scoped token. Downloading and verifying the buyer
-bundle in the separate publication job remains unimplemented.
+validation, using an archive-scoped token. The separate protected buyer
+publication workflow is implemented: it reads the signed index and buyer bundle
+only, validates them, then publishes the product-scoped buyer allowlist. Its
+mocked fixtures pass, but its credentialed run has not been dispatched.
 
-The source-ref and private-candidate-builder changes are proposed in source
-draft [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), head
-`7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0`. The provenance writer accepts
+The source-ref and private-candidate-builder changes were introduced by commit
+`7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0` in source draft
+[PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), currently at
+head `536d4153ed637aa1189339218e3ec65671523de6`. The provenance writer accepts
 an exact source SHA/ref, and the buyer publisher accepts either
 `refs/heads/main` or the matching legacy version tag. Fixture checks cover both
 refs and reject an unprotected branch; the update-proxy environment test now
@@ -431,9 +442,12 @@ reserved fixture Product ID, the fake `api.github.test` origin, and an
 in-memory mocked HTTP function. This keeps fixture execution network-free on
 both developer machines and CI. Exact-head Blacksmith Windows PR run
 [48236930514](https://github.com/Snidget-lab/releases/actions/runs/48236930514)
-passed on coordinator commit `b130f6246856f88b0eb178c0cfc993c3b6d00b98`,
+passed on coordinator code commit `b130f6246856f88b0eb178c0cfc993c3b6d00b98`,
 including the Rust signer tests, archive-index signature checks, buyer-only
 publisher fixtures, workflow contract checks, and existing package fixtures.
+The latest exact-head docs PR run
+[48237503623](https://github.com/Snidget-lab/releases/actions/runs/48237503623)
+passed on coordinator head `13a563a76b26412bc5c7b7a5bef696db1cabe24d`.
 The production workflow and publisher have not been dispatched. Public release
 App credentials `HEAT3_PUBLIC_RELEASE_APP_CLIENT_ID` and
 `HEAT3_PUBLIC_RELEASE_APP_PRIVATE_KEY` are still required in the protected
