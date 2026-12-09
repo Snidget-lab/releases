@@ -17,6 +17,7 @@ $ownedNames = @(
     'heat3-source-candidate',
     'heat3-release-staging',
     'heat3-private-archive',
+    'heat3-buyer-publish',
     'heat3-coordinator-cargo-target'
 )
 function Assert-NoReparsePoints([string]$Directory) {
@@ -59,4 +60,4 @@ foreach ($item in $composerWork) {
     if (Test-Path -LiteralPath $item.FullName) { throw 'Coordinator composer temporary cleanup did not complete.' }
 }
 
-Write-Output 'Production signing run-scoped temporary data cleanup: PASS.'
+Write-Output 'Coordinator production run-scoped temporary data cleanup: PASS.'

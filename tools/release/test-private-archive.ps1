@@ -18,8 +18,16 @@ $stamp = '20261208'
 $licenseKeyringFingerprint = 'sha256:' + ('a' * 64)
 $buyerArtifactKeyFingerprint = 'b' * 64
 $sellerArtifactKeyFingerprint = 'c' * 64
-$updateKeyringFingerprint = 'd' * 64
+$updateKeyringFingerprint = ''
 $updateManifestKeyId = 'heat3-update-1'
+$updatePublicKeyring = ''
+$updateManifestSigner = Join-Path $PSScriptRoot 'heat3-update-manifest\target\debug\heat3-update-manifest.exe'
+$originalFixtureUpdateSeed = [Environment]::GetEnvironmentVariable('HEAT3_FIXTURE_UPDATE_SEED', 'Process')
+$originalUpdatePublicKeyring = [Environment]::GetEnvironmentVariable('HEAT3_UPDATE_PUBLIC_KEYRING', 'Process')
+$originalUpdateManifestSigner = [Environment]::GetEnvironmentVariable('HEAT3_UPDATE_MANIFEST_SIGNER', 'Process')
+$env:HEAT3_FIXTURE_UPDATE_SEED = '43' * 32
+$env:HEAT3_UPDATE_MANIFEST_SIGNER = $updateManifestSigner
+$env:HEAT3_UPDATE_PUBLIC_KEYRING = ''
 $originalArchiveToken = [Environment]::GetEnvironmentVariable('HEAT3_PRIVATE_ARCHIVE_TOKEN', 'Process')
 $priorGlobalInvokeWebRequest = Get-Item -Path 'Function:\global:Invoke-WebRequest' -ErrorAction SilentlyContinue
 $hadGlobalArchiveMockState = Test-Path -LiteralPath 'Variable:\global:ArchiveMockState'
@@ -28,6 +36,23 @@ $hadGlobalArchiveResponseBuilder = Test-Path -LiteralPath 'Variable:\global:Arch
 if ($hadGlobalArchiveResponseBuilder) { $priorGlobalArchiveResponseBuilder = $global:ArchiveMockResponseBuilder }
 
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+if (-not (Test-Path -LiteralPath $updateManifestSigner -PathType Leaf)) {
+    & cargo build --manifest-path (Join-Path $PSScriptRoot 'heat3-update-manifest\Cargo.toml') --locked
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $updateManifestSigner -PathType Leaf)) {
+        throw 'Could not build the update-manifest fixture signer.'
+    }
+}
+$keyInfo = @(& $updateManifestSigner derive-public-keyring --primary-key-id $updateManifestKeyId --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED')
+if ($LASTEXITCODE -ne 0) { throw 'Could not derive the synthetic update public keyring.' }
+foreach ($line in $keyInfo) {
+    if ($line -cmatch '^PublicKeyring=(.+)$') { $updatePublicKeyring = $Matches[1] }
+    if ($line -cmatch '^Fingerprint=([0-9a-f]{64})$') { $updateKeyringFingerprint = $Matches[1] }
+}
+if (-not $updatePublicKeyring -or $updateKeyringFingerprint -cnotmatch '^[0-9a-f]{64}$') {
+    throw 'The synthetic update public keyring output was incomplete.'
+}
+$env:HEAT3_UPDATE_PUBLIC_KEYRING = $updatePublicKeyring
 
 function Add-Checksums([string]$Directory) {
     $files = @(Get-ChildItem -LiteralPath $Directory -File | Sort-Object Name)
@@ -106,6 +131,20 @@ function Invoke-Prepare([object]$Fixture, [string]$Output, [string]$Sha = $sourc
         -LicenseKeyringFingerprint $licenseKeyringFingerprint -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint `
         -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint -UpdateKeyringFingerprint $updateKeyringFingerprint `
         -UpdateManifestKeyId $updateManifestKeyId -SourceRef $Ref
+    $indexPath = Join-Path $Output 'archive-index.json'
+    if (Test-Path -LiteralPath $indexPath -PathType Leaf) {
+        & $updateManifestSigner sign-archive-index `
+            --index $indexPath `
+            --signature (Join-Path $Output 'archive-index.sig.json') `
+            --product-id $Product `
+            --version $RequestedVersion `
+            --keyring $updatePublicKeyring `
+            --keyring-fingerprint $updateKeyringFingerprint `
+            --primary-key-id $updateManifestKeyId `
+            --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' `
+            --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not sign the synthetic private archive index.' }
+    }
 }
 
 function Copy-PristineFixture([string]$Name) {
@@ -332,7 +371,7 @@ try {
 
     Set-ArchiveApiMock -Mode 'valid' -ArchiveDirectory $output
     Invoke-MockedArchivePublish -ArchiveDirectory $output
-    if ($global:ArchiveMockState.RepositoryReads -ne 2 -or $global:ArchiveMockState.Uploads -ne 3) {
+    if ($global:ArchiveMockState.RepositoryReads -ne 2 -or $global:ArchiveMockState.Uploads -ne 4) {
         throw 'Private archive uploader did not re-read destination state after uploading every expected asset.'
     }
     Write-Output 'ACCEPTED mocked private draft upload with post-upload repository and release read-back'
@@ -457,6 +496,9 @@ try {
     Write-Output 'Private archive upload contract fixtures: PASS (1 valid, 6 fail-closed cases; mocked HTTP only).'
 } finally {
     [Environment]::SetEnvironmentVariable('HEAT3_PRIVATE_ARCHIVE_TOKEN', $originalArchiveToken, 'Process')
+    [Environment]::SetEnvironmentVariable('HEAT3_FIXTURE_UPDATE_SEED', $originalFixtureUpdateSeed, 'Process')
+    [Environment]::SetEnvironmentVariable('HEAT3_UPDATE_PUBLIC_KEYRING', $originalUpdatePublicKeyring, 'Process')
+    [Environment]::SetEnvironmentVariable('HEAT3_UPDATE_MANIFEST_SIGNER', $originalUpdateManifestSigner, 'Process')
     if ($priorGlobalInvokeWebRequest) {
         Set-Item -Path 'Function:\global:Invoke-WebRequest' -Value $priorGlobalInvokeWebRequest.ScriptBlock
     } else {

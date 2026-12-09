@@ -276,10 +276,47 @@ jobs:
             -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
             -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID
 
+      - name: Sign the exact private archive index
+        shell: pwsh
+        env:
+          ARCHIVE_DIR: ${{ runner.temp }}/heat3-private-archive
+          PRODUCT_ID: ${{ steps.candidate.outputs.product_id }}
+          BUYER_VERSION: ${{ steps.candidate.outputs.buyer_version }}
+          UPDATE_PUBLIC_KEYRING: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING }}
+          UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
+          UPDATE_PRIMARY_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          UPDATE_SIGNING_SEED: ${{ secrets.HEAT3_UPDATE_SIGNING_SEED }}
+          UPDATE_MANIFEST_SIGNER: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-update-manifest.exe
+        run: |
+          $index = Join-Path $env:ARCHIVE_DIR 'archive-index.json'
+          $signature = Join-Path $env:ARCHIVE_DIR 'archive-index.sig.json'
+          & $env:UPDATE_MANIFEST_SIGNER sign-archive-index `
+            --index $index `
+            --signature $signature `
+            --product-id $env:PRODUCT_ID `
+            --version $env:BUYER_VERSION `
+            --keyring $env:UPDATE_PUBLIC_KEYRING `
+            --keyring-fingerprint $env:UPDATE_KEYRING_FINGERPRINT `
+            --primary-key-id $env:UPDATE_PRIMARY_KEY_ID `
+            --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/'
+          if ($LASTEXITCODE -ne 0) { throw 'Private archive index signing failed.' }
+          & $env:UPDATE_MANIFEST_SIGNER verify-archive-index `
+            --index $index `
+            --signature $signature `
+            --product-id $env:PRODUCT_ID `
+            --version $env:BUYER_VERSION `
+            --keyring $env:UPDATE_PUBLIC_KEYRING `
+            --keyring-fingerprint $env:UPDATE_KEYRING_FINGERPRINT `
+            --primary-key-id $env:UPDATE_PRIMARY_KEY_ID `
+            --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/'
+          if ($LASTEXITCODE -ne 0) { throw 'Private archive index signature verification failed.' }
+
       - name: Validate the private archive locally before creating a write token
         shell: pwsh
         env:
           ARCHIVE_DIR: ${{ runner.temp }}/heat3-private-archive
+          HEAT3_UPDATE_PUBLIC_KEYRING: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING }}
+          HEAT3_UPDATE_MANIFEST_SIGNER: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-update-manifest.exe
           LICENSE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_LICENSE_KEYRING_FINGERPRINT }}
           BUYER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_BUYER_ARTIFACT_FINGERPRINT }}
           SELLER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_SELLER_ARTIFACT_FINGERPRINT }}
@@ -310,6 +347,8 @@ jobs:
         shell: pwsh
         env:
           HEAT3_PRIVATE_ARCHIVE_TOKEN: ${{ steps.private-archive-token.outputs.token }}
+          HEAT3_UPDATE_PUBLIC_KEYRING: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING }}
+          HEAT3_UPDATE_MANIFEST_SIGNER: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-update-manifest.exe
           ARCHIVE_DIR: ${{ runner.temp }}/heat3-private-archive
           LICENSE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_LICENSE_KEYRING_FINGERPRINT }}
           BUYER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_BUYER_ARTIFACT_FINGERPRINT }}

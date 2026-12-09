@@ -1,8 +1,9 @@
 use std::{env, fs::File, io::Read, path::PathBuf};
 
 use heat3_update_manifest::{
-    sign_manifest, signing_seed_from_environment, verify_manifest_asset, write_new, SigningProfile,
-    MAX_ASSET_SIZE_BYTES,
+    public_keyring_from_seed, sign_archive_index, sign_manifest, signing_seed_from_environment,
+    verify_archive_index, verify_manifest_asset, write_new, SigningProfile,
+    MAX_ARCHIVE_INDEX_BYTES, MAX_ASSET_SIZE_BYTES, MAX_ENVELOPE_BYTES,
 };
 
 struct Arguments {
@@ -70,6 +71,21 @@ fn run() -> Result<(), String> {
     }
     let arguments = Arguments::parse(values)?;
     match arguments.command.as_str() {
+        "derive-public-keyring" => {
+            arguments.allow(&["primary-key-id", "signing-seed-env"])?;
+            let key_id = arguments.required("primary-key-id")?;
+            let seed_name = arguments
+                .values
+                .get("signing-seed-env")
+                .map(String::as_str)
+                .unwrap_or("HEAT3_UPDATE_SIGNING_SEED");
+            let seed =
+                signing_seed_from_environment(seed_name).map_err(|error| error.to_string())?;
+            let (keyring, fingerprint) =
+                public_keyring_from_seed(&seed, key_id).map_err(|error| error.to_string())?;
+            println!("PublicKeyring={keyring}");
+            println!("Fingerprint={fingerprint}");
+        }
         "sign" => {
             arguments.allow(&[
                 "msi",
@@ -143,7 +159,64 @@ fn run() -> Result<(), String> {
                 profile.product_id, profile.version
             );
         }
-        _ => return Err("use sign or verify".into()),
+        "sign-archive-index" => {
+            arguments.allow(&[
+                "index",
+                "signature",
+                "product-id",
+                "version",
+                "keyring",
+                "keyring-fingerprint",
+                "primary-key-id",
+                "allowed-url-rules",
+                "signing-seed-env",
+            ])?;
+            let index = PathBuf::from(arguments.required("index")?);
+            let signature = PathBuf::from(arguments.required("signature")?);
+            if !index.is_absolute() || !signature.is_absolute() || signature.exists() {
+                return Err(
+                    "archive-index paths must be absolute and signature output must be new".into(),
+                );
+            }
+            let index_bytes = read_bounded_file(&index, MAX_ARCHIVE_INDEX_BYTES, "archive index")?;
+            let signing_profile = profile(&arguments)?;
+            let seed_name = arguments
+                .values
+                .get("signing-seed-env")
+                .map(String::as_str)
+                .unwrap_or("HEAT3_UPDATE_SIGNING_SEED");
+            let seed =
+                signing_seed_from_environment(seed_name).map_err(|error| error.to_string())?;
+            let bytes = sign_archive_index(&index_bytes, &signing_profile, &seed)
+                .map_err(|error| error.to_string())?;
+            write_new(&signature, &bytes).map_err(|error| error.to_string())?;
+            println!("Signed the private archive index for the approved product and version.");
+        }
+        "verify-archive-index" => {
+            arguments.allow(&[
+                "index",
+                "signature",
+                "product-id",
+                "version",
+                "keyring",
+                "keyring-fingerprint",
+                "primary-key-id",
+                "allowed-url-rules",
+            ])?;
+            let index = PathBuf::from(arguments.required("index")?);
+            let signature = PathBuf::from(arguments.required("signature")?);
+            if !index.is_absolute() || !signature.is_absolute() {
+                return Err("archive-index paths must be absolute".into());
+            }
+            let index_bytes = read_bounded_file(&index, MAX_ARCHIVE_INDEX_BYTES, "archive index")?;
+            let signature_bytes =
+                read_bounded_file(&signature, MAX_ENVELOPE_BYTES, "archive-index signature")?;
+            let signing_profile = profile(&arguments)?;
+            verify_archive_index(&index_bytes, &signature_bytes, &signing_profile)
+                .map_err(|error| error.to_string())?;
+            println!("Verified the private archive index signature and product/version binding.");
+        }
+        _ => return Err("use sign, verify, sign-archive-index, or verify-archive-index".into()),
     }
     Ok(())
 }
@@ -161,20 +234,28 @@ fn profile(arguments: &Arguments) -> Result<SigningProfile, String> {
 }
 
 fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    let file = File::open(path).map_err(|_| "MSI file is missing or unreadable".to_owned())?;
+    read_bounded_file(path, MAX_ASSET_SIZE_BYTES as usize, "MSI")
+}
+
+fn read_bounded_file(
+    path: &std::path::Path,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|_| format!("{label} file is missing or unreadable"))?;
     let metadata = file
         .metadata()
-        .map_err(|_| "MSI file is missing or unreadable".to_owned())?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_ASSET_SIZE_BYTES {
-        return Err("MSI size is outside the supported bound".into());
+        .map_err(|_| format!("{label} file is missing or unreadable"))?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > max_bytes as u64 {
+        return Err(format!("{label} size is outside the supported bound"));
     }
     let length = metadata.len();
-    let mut bytes = Vec::with_capacity(length as usize);
-    file.take(MAX_ASSET_SIZE_BYTES + 1)
+    let mut bytes = Vec::with_capacity(length.min(max_bytes as u64) as usize);
+    file.take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "MSI file is missing or unreadable".to_owned())?;
+        .map_err(|_| format!("{label} file is missing or unreadable"))?;
     if bytes.len() as u64 != length {
-        return Err("MSI changed while it was being read".into());
+        return Err(format!("{label} changed while it was being read"));
     }
     Ok(bytes)
 }
@@ -199,5 +280,5 @@ fn read_manifest_bounded(path: &std::path::Path) -> Result<Vec<u8>, String> {
 }
 
 fn print_help() {
-    println!("HEAT3 update manifest v1 signer\n\nUsage:\n  heat3-update-manifest sign --msi <final-msi> --manifest <new-json> --product-id <hex> --version <x.y.z> --keyring <id:hex;...> --keyring-fingerprint <sha256> --primary-key-id <id> --allowed-url-rules <host|/path/> [--signing-seed-env <name>] [--published-at-utc <timestamp>]\n  heat3-update-manifest verify --msi <final-msi> --manifest <json> --product-id <hex> --version <x.y.z> --keyring <id:hex;...> --keyring-fingerprint <sha256> --primary-key-id <id> --allowed-url-rules <host|/path/>\n\nThe signing seed is read only from a named environment variable. The manifest binds the exact MSI bytes to the Snidget-lab/releases product-scoped stable URL.");
+    println!("HEAT3 update manifest v1 signer\n\nUsage:\n  heat3-update-manifest derive-public-keyring --primary-key-id <id> [--signing-seed-env <name>]\n  heat3-update-manifest sign --msi <final-msi> --manifest <new-json> --product-id <hex> --version <x.y.z> --keyring <id:hex;...> --keyring-fingerprint <sha256> --primary-key-id <id> --allowed-url-rules <host|/path/> [--signing-seed-env <name>] [--published-at-utc <timestamp>]\n  heat3-update-manifest verify --msi <final-msi> --manifest <json> --product-id <hex> --version <x.y.z> --keyring <id:hex;...> --keyring-fingerprint <sha256> --primary-key-id <id> --allowed-url-rules <host|/path/>\n  heat3-update-manifest sign-archive-index --index <archive-index.json> --signature <new-signature.json> --product-id <hex> --version <x.y.z> --keyring <id:hex;...> --keyring-fingerprint <sha256> --primary-key-id <id> --allowed-url-rules <host|/path/> [--signing-seed-env <name>]\n  heat3-update-manifest verify-archive-index --index <archive-index.json> --signature <signature.json> --product-id <hex> --version <x.y.z> --keyring <id:hex;...> --keyring-fingerprint <sha256> --primary-key-id <id> --allowed-url-rules <host|/path/>\n\nArchive-index signatures use a purpose-specific domain and bind the exact index bytes, Product ID, version, and key ID. The signing seed is read only from a named environment variable; derive-public-keyring outputs public material only.");
 }

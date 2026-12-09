@@ -14,6 +14,7 @@ $orderedSteps = @(
     'Build coordinator-owned signing tools',
     'Compose signed and product-isolated buyer/seller packages',
     'Prepare the unpublished private archive bundles',
+    'Sign the exact private archive index',
     'Validate the private archive locally before creating a write token',
     'Create a private-archive-only App write token',
     'Upload and verify the unpublished private archive',
@@ -64,10 +65,18 @@ $signingSecrets = @(
     'HEAT_LICENSE_MANAGER_CODESIGN_CERT_PASSWORD'
 )
 foreach ($name in $signingSecrets) {
+    $expectedReferences = if ($name -ceq 'HEAT3_UPDATE_SIGNING_SEED') { 2 } else { 1 }
     if ($composeBody -notmatch "secrets\.$name\b" -or
-        [regex]::Matches($workflow, "secrets\.$name\b").Count -ne 1) {
-        throw "Signing secret '$name' must be injected only into the protected composer step."
+        [regex]::Matches($workflow, "secrets\.$name\b").Count -ne $expectedReferences) {
+        throw "Signing secret '$name' must be injected only into its expected protected signing step(s)."
     }
+}
+$indexSigner = [regex]::Match($job, '(?ms)^      - name: Sign the exact private archive index\r?\n(?<body>.*?)(?=^      - name:|\z)')
+if (-not $indexSigner.Success -or
+    $indexSigner.Groups['body'].Value -notmatch 'sign-archive-index' -or
+    $indexSigner.Groups['body'].Value -notmatch 'verify-archive-index' -or
+    $indexSigner.Groups['body'].Value -notmatch 'UPDATE_SIGNING_SEED: \$\{\{ secrets\.HEAT3_UPDATE_SIGNING_SEED \}\}') {
+    throw 'The exact private archive index must receive a purpose-specific signature before any archive write credential is created.'
 }
 
 $archiveToken = [regex]::Match($job, '(?ms)^      - name: Create a private-archive-only App write token\r?\n(?<body>.*?)(?=^      - name:|\z)')
@@ -93,7 +102,7 @@ New-Item -ItemType Directory -Path $runnerTemp -Force | Out-Null
 $outside = Join-Path $tempRoot 'preserve.txt'
 [IO.File]::WriteAllText($outside, 'preserve')
 try {
-    foreach ($name in @('heat3-source-candidate', 'heat3-release-staging', 'heat3-private-archive', 'heat3-coordinator-cargo-target',
+    foreach ($name in @('heat3-source-candidate', 'heat3-release-staging', 'heat3-private-archive', 'heat3-buyer-publish', 'heat3-coordinator-cargo-target',
         ('heat3-private-composer-build-' + [guid]::NewGuid().ToString('N')))) {
         $directory = Join-Path $runnerTemp $name
         New-Item -ItemType Directory -Path $directory -Force | Out-Null

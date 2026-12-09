@@ -5,11 +5,15 @@ on:
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
       - '.github/workflows/heat3-production-sign.yml'
+      - '.github/workflows/heat3-production-publish.yml'
       - '.github/workflows/heat3-release-preflight.yml'
       - 'docs/production-release-route.md'
       - 'tools/release/assert-source-eligibility.ps1'
       - 'tools/release/assert-production-environments.ps1'
       - 'tools/release/cleanup-production-sign-temp.ps1'
+      - 'tools/release/publish-buyer-release.ps1'
+      - 'tools/release/test-buyer-publisher.ps1'
+      - 'tools/release/test-production-publish-workflow.ps1'
       - 'tools/release/heat3-artifact-sign/**'
       - 'tools/release/heat3-update-manifest/**'
       - 'tools/release/prepare-private-archive.ps1'
@@ -33,11 +37,15 @@ on:
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
       - '.github/workflows/heat3-production-sign.yml'
+      - '.github/workflows/heat3-production-publish.yml'
       - '.github/workflows/heat3-release-preflight.yml'
       - 'docs/production-release-route.md'
       - 'tools/release/assert-source-eligibility.ps1'
       - 'tools/release/assert-production-environments.ps1'
       - 'tools/release/cleanup-production-sign-temp.ps1'
+      - 'tools/release/publish-buyer-release.ps1'
+      - 'tools/release/test-buyer-publisher.ps1'
+      - 'tools/release/test-production-publish-workflow.ps1'
       - 'tools/release/heat3-artifact-sign/**'
       - 'tools/release/heat3-update-manifest/**'
       - 'tools/release/prepare-private-archive.ps1'
@@ -111,6 +119,14 @@ jobs:
       - name: Run private archive and mocked uploader fixtures
         shell: pwsh
         run: pwsh -NoLogo -NoProfile -File tools/release/test-private-archive.ps1
+
+      - name: Run buyer-only publication and mocked API fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-buyer-publisher.ps1
+
+      - name: Test separate production-publish workflow contract
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-production-publish-workflow.ps1
 
       - name: Test exact source eligibility and retry identity
         shell: pwsh

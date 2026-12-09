@@ -394,3 +394,43 @@ The workflow has not been dispatched. A release-eligible source `main`
 artifact, owner-approved trust values, configured App credentials, and the
 independent reviewer gate remain required; public publication stays a
 separate later approval.
+
+## Signed private archive index
+
+The private archive now includes `archive-index.sig.json` beside the exact
+`archive-index.json` bytes. The coordinator update-manifest signer signs those
+bytes under a dedicated archive-index domain and binds the signature to the
+Product ID and version. Verification also requires the configured update
+keyring, fingerprint, and primary key ID. The private archive uploader checks
+this sidecar before any network mutation; the buyer publisher verifies it
+again before trusting archive metadata. The index and signature remain in the
+private archive and are never uploaded as public buyer assets.
+
+## Separate buyer-only publication workflow
+
+`.github/workflows/heat3-production-publish.yml` is a manual, protected
+workflow on coordinator `main`, separate from private signing/archive upload.
+It accepts only an opaque private archive release ID. A read-only App token
+scoped to `private-releases` downloads the signed index, its signature, and the
+buyer bundle. The seller bundle's bytes are never requested. The coordinator
+checks the exact source-artifact lineage, buyer bundle inventory and hashes,
+update-manifest signature over the MSI, whole-file integrity, and pinned buyer
+Authenticode before creating a separate write token scoped to the public
+`releases` repository.
+
+The public tag is `<ProductId>-vX.Y.Z`; no generic `/releases/latest` URL is
+used, and both draft creation and final publication set `make_latest: false`.
+The only allowed assets are the buyer MSI, buyer ZIP, `update-manifest-v1.json`,
+`release-provenance.json`, and `SHA256SUMS`. The script rejects non-monotonic
+versions and conflicting tags or assets, resumes only an exact matching draft,
+and reads back the complete asset names, sizes, and digests before treating a
+release as complete. Exact retries are read-only.
+
+This workflow and its publisher have passed local synthetic fixtures, but have
+not been dispatched. The public release App credentials
+`HEAT3_PUBLIC_RELEASE_APP_CLIENT_ID` and
+`HEAT3_PUBLIC_RELEASE_APP_PRIVATE_KEY` are still required in the protected
+`production-publish` environment. The independent reviewer and approved
+production trust inputs are also unresolved. No public tag, release, or buyer
+asset has been created; do not dispatch this workflow until those gates and
+Windows acceptance are recorded as passed.

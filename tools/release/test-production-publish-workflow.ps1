@@ -1,0 +1,78 @@
+$ErrorActionPreference = 'Stop'
+
+$workflow = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/heat3-production-publish.yml') -Raw), "`r`n", "`n")
+$publisher = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publish-buyer-release.ps1') -Raw), "`r`n", "`n")
+$preparer = [regex]::Match($publisher, '(?ms)^function Prepare-PrivateArchive\(.*?(?=^function Compare-Version\()')
+if (-not $preparer.Success) { throw 'Private buyer-only archive preparation function is missing.' }
+
+if ($workflow -notmatch '(?ms)^on:\s*\n\s+workflow_dispatch:\s*\n\s+inputs:\s*\n\s+private_archive_release_id:' -or
+    $workflow -match '(?m)^\s+source_sha:' -or
+    $workflow -notmatch '(?m)^  actions: read\s*$' -or
+    $workflow -notmatch '(?m)^  contents: read\s*$' -or
+    $workflow -match '(?m)^\s+contents: write\s*$' -or
+    $workflow -notmatch '(?m)^    runs-on: blacksmith-2vcpu-windows-2025\s*$' -or
+    $workflow -notmatch '(?m)^    environment: production-publish\s*$' -or
+    $workflow -notmatch '(?m)^  cancel-in-progress: false\s*$' -or
+    $workflow -match 'actions/upload-artifact|softprops/action-gh-release|gh release create|/releases/latest') {
+    throw 'Buyer publisher must be manual, protected, read-only at workflow-token scope, and product-scoped.'
+}
+
+$orderedSteps = @(
+    'Check out the coordinator without persisted credentials',
+    'Check protected production environments and repository rules',
+    'Build coordinator buyer verifiers',
+    'Create a private-archive-only read token',
+    'Download and validate only the signed buyer bundle',
+    'Create a public-repository-only write token after validation',
+    'Publish only buyer allowlisted assets and read back the release',
+    'Always clean buyer publication temporary files'
+)
+$lastIndex = -1
+foreach ($name in $orderedSteps) {
+    $index = $workflow.IndexOf("- name: $name", [StringComparison]::Ordinal)
+    if ($index -lt 0 -or $index -le $lastIndex) { throw "Buyer publication workflow misorders '$name'." }
+    $lastIndex = $index
+}
+
+$readToken = [regex]::Match($workflow, '(?ms)^      - name: Create a private-archive-only read token\r?\n(?<body>.*?)(?=^      - name:|\z)')
+$writeToken = [regex]::Match($workflow, '(?ms)^      - name: Create a public-repository-only write token after validation\r?\n(?<body>.*?)(?=^      - name:|\z)')
+$prepareStep = [regex]::Match($workflow, '(?ms)^      - name: Download and validate only the signed buyer bundle\r?\n(?<body>.*?)(?=^      - name:|\z)')
+$publishStep = [regex]::Match($workflow, '(?ms)^      - name: Publish only buyer allowlisted assets and read back the release\r?\n(?<body>.*?)(?=^      - name:|\z)')
+if (-not $readToken.Success -or $readToken.Groups['body'].Value -notmatch 'repositories: private-releases' -or
+    $readToken.Groups['body'].Value -notmatch 'permission-contents: read' -or
+    $readToken.Groups['body'].Value -match 'permission-contents: write' -or
+    -not $writeToken.Success -or $writeToken.Groups['body'].Value -notmatch 'repositories: releases' -or
+    $writeToken.Groups['body'].Value -notmatch 'permission-contents: write' -or
+    $writeToken.Groups['body'].Value -match 'permission-actions:' -or
+    -not $prepareStep.Success -or $prepareStep.Groups['body'].Value -notmatch '-Mode Prepare' -or
+    $prepareStep.Groups['body'].Value -notmatch 'HEAT3_PRIVATE_ARCHIVE_READ_TOKEN:' -or
+    $prepareStep.Groups['body'].Value -match 'HEAT3_PUBLIC_RELEASE_WRITE_TOKEN:' -or
+    -not $publishStep.Success -or $publishStep.Groups['body'].Value -notmatch '-Mode Publish' -or
+    $publishStep.Groups['body'].Value -notmatch 'HEAT3_PUBLIC_RELEASE_WRITE_TOKEN:' -or
+    $publishStep.Groups['body'].Value -match 'HEAT3_PRIVATE_ARCHIVE_READ_TOKEN:') {
+    throw 'Private read and public write credentials must be scoped, separate, and created in order.'
+}
+if ([regex]::Matches($workflow, 'secrets\.HEAT3_PRIVATE_ARCHIVE_APP_PRIVATE_KEY\b').Count -ne 1 -or
+    [regex]::Matches($workflow, 'secrets\.HEAT3_PUBLIC_RELEASE_APP_PRIVATE_KEY\b').Count -ne 1 -or
+    [regex]::Matches($workflow, 'HEAT3_PRIVATE_ARCHIVE_READ_TOKEN:').Count -ne 1 -or
+    [regex]::Matches($workflow, 'HEAT3_PUBLIC_RELEASE_WRITE_TOKEN:').Count -ne 1) {
+    throw 'Each app credential must be used only by its designated stage.'
+}
+
+$downloadCalls = [regex]::Matches($preparer.Groups[0].Value, 'Download-GitHubAsset')
+if ($downloadCalls.Count -ne 3 -or
+    $preparer.Groups[0].Value -notmatch "archive-index\.json" -or
+    $preparer.Groups[0].Value -notmatch "archive-index\.sig\.json" -or
+    $preparer.Groups[0].Value -notmatch '\$buyerAsset\[0\]\.id' -or
+    $preparer.Groups[0].Value -match '\$bundles\.Seller|sellerAsset|Seller\.id.*Download-GitHubAsset') {
+    throw 'Private archive staging must request only index, signature, and buyer-bundle asset IDs.'
+}
+if ($publisher -match '/releases/latest' -or
+    $publisher -notmatch 'make_latest = ''false''' -or
+    $publisher -notmatch '\$tag = "\$productId-v\$version"' -or
+    $publisher -notmatch 'Buyer release version must be newer than the latest published version' -or
+    $publisher -notmatch 'Assert-PublicAssetsExact \$published') {
+    throw 'Buyer publisher must use a monotonic product tag, never generic latest, and verify exact public read-back.'
+}
+
+Write-Output 'Production buyer-publication workflow contract tests: PASS (approval order, scoped tokens, signed buyer-only input, product tag, and cleanup).'

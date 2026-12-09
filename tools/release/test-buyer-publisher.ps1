@@ -1,0 +1,394 @@
+$ErrorActionPreference = 'Stop'
+
+$publisher = Join-Path $PSScriptRoot 'publish-buyer-release.ps1'
+$signer = Join-Path $PSScriptRoot 'heat3-update-manifest\target\debug\heat3-update-manifest.exe'
+$testRoot = Join-Path $env:TEMP ('heat3-buyer-publisher-tests-' + [guid]::NewGuid().ToString('N'))
+$productId = '00000000000000000000000000000001'
+$version = '2.0.0'
+$sellerVersion = '0.1.0'
+$sourceSha = '0123456789abcdef0123456789abcdef01234567'
+$runId = '987654321'
+$updateKeyId = 'heat3-update-1'
+$sourceAttempt = '2'
+$sourceArtifactId = '135792468'
+$sourceArtifactDigest = 'sha256:' + ('f' * 64)
+$coordinatorSha = 'abcdef0123456789abcdef0123456789abcdef01'
+$candidateIndexSha = 'a' * 64
+$licenseFingerprint = 'sha256:' + ('b' * 64)
+$artifactFingerprint = 'c' * 64
+$codePin = 'd' * 64
+$sellerFingerprint = 'e' * 64
+$oldSeed = [Environment]::GetEnvironmentVariable('HEAT3_FIXTURE_UPDATE_SEED', 'Process')
+$oldPublicKeyring = [Environment]::GetEnvironmentVariable('HEAT3_UPDATE_PUBLIC_KEYRING', 'Process')
+$oldReadToken = [Environment]::GetEnvironmentVariable('HEAT3_PRIVATE_ARCHIVE_READ_TOKEN', 'Process')
+$oldWriteToken = [Environment]::GetEnvironmentVariable('HEAT3_PUBLIC_RELEASE_WRITE_TOKEN', 'Process')
+$oldInvoke = Get-Item -Path 'Function:\global:Invoke-WebRequest' -ErrorAction SilentlyContinue
+$oldStateExists = Test-Path 'Variable:\global:BuyerPublisherMockState'
+if ($oldStateExists) { $oldState = $global:BuyerPublisherMockState }
+
+function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+function New-Fixture([string]$Root) {
+    $stage = Join-Path $Root 'stage'
+    $archive = Join-Path $stage 'archive'
+    $buyer = Join-Path $stage 'buyer'
+    $payload = Join-Path $Root 'payload'
+    New-Item -ItemType Directory -Path $archive,$buyer,$payload -Force | Out-Null
+    $msiName = "heat3_povorotnik-$version.msi"
+    $zipName = "heat3_povorotnik-$version-20261209.zip"
+    $msiPath = Join-Path $buyer $msiName
+    [IO.File]::WriteAllBytes($msiPath, [Text.Encoding]::UTF8.GetBytes('synthetic signed MSI bytes'))
+    [IO.File]::WriteAllText((Join-Path $payload 'heat3_povorotnik.exe'), 'synthetic fixture executable')
+    [IO.File]::WriteAllText((Join-Path $payload 'heat3_povorotnik.exe.integrity'), 'synthetic fixture signature sidecar')
+    $zipPath = Join-Path $buyer $zipName
+    Compress-Archive -LiteralPath (Join-Path $payload 'heat3_povorotnik.exe'),(Join-Path $payload 'heat3_povorotnik.exe.integrity') `
+        -DestinationPath $zipPath -CompressionLevel Optimal
+
+    $env:HEAT3_FIXTURE_UPDATE_SEED = '43' * 32
+    $keyInfo = @(& $signer derive-public-keyring --primary-key-id $updateKeyId --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not derive the synthetic update keyring.' }
+    $keyring = [string](($keyInfo | Where-Object { $_ -like 'PublicKeyring=*' }) -replace '^PublicKeyring=', '')
+    $keyringFingerprint = [string](($keyInfo | Where-Object { $_ -like 'Fingerprint=*' }) -replace '^Fingerprint=', '')
+    $env:HEAT3_UPDATE_PUBLIC_KEYRING = $keyring
+    $manifestPath = Join-Path $buyer 'update-manifest-v1.json'
+    & $signer sign --msi $msiPath --manifest $manifestPath --product-id $productId --version $version `
+        --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
+        --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the synthetic buyer update manifest.' }
+
+    $records = foreach ($name in @($msiName, $zipName, 'update-manifest-v1.json')) {
+        $path = Join-Path $buyer $name
+        [pscustomobject]@{
+            name = $name
+            sha256 = Get-Hash $path
+            size_bytes = (Get-Item -LiteralPath $path).Length
+            authenticode = if ($name -like '*.msi') { 'PinnedSelfSigned' }
+                elseif ($name -like '*.zip') { 'ContainedSignedExecutable' }
+                else { 'Ed25519SignedUpdateManifest' }
+        }
+    }
+    $provenance = [ordered]@{
+        schema_version = 7
+        source_repository = 'Snidget-lab/heat-toolkit'
+        source_commit = $sourceSha
+        source_ref = 'refs/heads/main'
+        source_run_id = $runId
+        source_run_attempt = $sourceAttempt
+        source_artifact_id = $sourceArtifactId
+        source_artifact_digest = $sourceArtifactDigest
+        coordinator_repository = 'Snidget-lab/releases'
+        coordinator_commit = $coordinatorSha
+        candidate_index_sha256 = $candidateIndexSha
+        source_commit_kind = 'verified_source_candidate_artifact'
+        fixture_only = $true
+        package_version = $version
+        application = 'buyer'
+        product_profile = 'buyer'
+        product_id = $productId
+        target = 'x86_64-pc-windows-msvc'
+        offline_public_keyring_fingerprint = $licenseFingerprint
+        artifact_public_keys_fingerprint = $artifactFingerprint
+        update_manifest = 'update-manifest-v1.json'
+        update_manifest_key_id = $updateKeyId
+        update_manifest_keyring_fingerprint = $keyringFingerprint
+        artifacts = @($records)
+    }
+    $provenancePath = Join-Path $buyer 'release-provenance.json'
+    [IO.File]::WriteAllText($provenancePath, ($provenance | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+    $sumPaths = @($msiPath,$zipPath,$manifestPath,$provenancePath)
+    $sumLines = @($sumPaths | ForEach-Object { Get-Item -LiteralPath $_ } | Sort-Object Name |
+        ForEach-Object { "$(Get-Hash $_.FullName) *$($_.Name)" })
+    [IO.File]::WriteAllText((Join-Path $buyer 'SHA256SUMS'), ($sumLines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+    $buyerFiles = @(Get-ChildItem -LiteralPath $buyer -File | Sort-Object Name)
+    $bundleName = "heat3-$productId-v$version-lm-v$sellerVersion-$($sourceSha.Substring(0,12))-r$runId-buyer.zip"
+    $bundlePath = Join-Path $archive $bundleName
+    Compress-Archive -LiteralPath @($buyerFiles | ForEach-Object FullName) -DestinationPath $bundlePath -CompressionLevel Optimal
+    $bundleFileRecords = @($buyerFiles | ForEach-Object {
+        [pscustomobject]@{ name = $_.Name; sha256 = Get-Hash $_.FullName; size_bytes = $_.Length }
+    })
+    $bundleRecord = [pscustomobject]@{
+        product_profile = 'buyer'
+        name = $bundleName
+        sha256 = Get-Hash $bundlePath
+        size_bytes = (Get-Item -LiteralPath $bundlePath).Length
+        provenance_sha256 = Get-Hash $provenancePath
+        files = $bundleFileRecords
+    }
+    $sellerBundleName = "heat3-$productId-v$version-lm-v$sellerVersion-$($sourceSha.Substring(0,12))-r$runId-seller.zip"
+    $sellerBundleBytes = [Text.Encoding]::UTF8.GetBytes('private seller bundle bytes')
+    $sellerBundleHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sellerBundleBytes)).ToLowerInvariant()
+    $index = [ordered]@{
+        schema_version = 3
+        source_repository = 'Snidget-lab/heat-toolkit'
+        source_ref = 'refs/heads/main'
+        source_commit = $sourceSha
+        source_run_id = $runId
+        source_run_attempt = $sourceAttempt
+        source_artifact_id = $sourceArtifactId
+        source_artifact_digest = $sourceArtifactDigest
+        coordinator_repository = 'Snidget-lab/releases'
+        coordinator_commit = $coordinatorSha
+        candidate_index_sha256 = $candidateIndexSha
+        product_id = $productId
+        version = $version
+        seller_version = $sellerVersion
+        license_keyring_fingerprint = $licenseFingerprint
+        buyer_artifact_key_fingerprint = $artifactFingerprint
+        seller_artifact_key_fingerprint = $sellerFingerprint
+        update_keyring_fingerprint = $keyringFingerprint
+        update_manifest_key_id = $updateKeyId
+        archive_release_tag = "heat3-$productId-v$version-lm-v$sellerVersion-$($sourceSha.Substring(0,12))-r$runId"
+        bundles = @(
+            $bundleRecord,
+            [pscustomobject]@{
+                product_profile = 'seller'; name = $sellerBundleName; sha256 = $sellerBundleHash; size_bytes = $sellerBundleBytes.Length
+                provenance_sha256 = ('e' * 64); files = @()
+            }
+        )
+    }
+    $indexPath = Join-Path $archive 'archive-index.json'
+    [IO.File]::WriteAllText($indexPath, (($index | ConvertTo-Json -Depth 10) + "`n"), [Text.UTF8Encoding]::new($false))
+    $signaturePath = Join-Path $archive 'archive-index.sig.json'
+    & $signer sign-archive-index --index $indexPath --signature $signaturePath --product-id $productId `
+        --version $version --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
+        --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not sign the synthetic private archive index.' }
+    return [pscustomobject]@{
+        Stage = $stage; Archive = $archive; Buyer = $buyer; ProductId = $productId; Version = $version
+        UpdateKeyring = $keyring; UpdateFingerprint = $keyringFingerprint; BundlePath = $bundlePath
+        IndexPath = $indexPath; SignaturePath = $signaturePath; BundleName = $bundleName; SellerBundleBytes = $sellerBundleBytes
+    }
+}
+
+function Get-Response([int]$Status, [object]$Value, [hashtable]$Headers = @{}) {
+    $content = if ($null -eq $Value) { '' }
+        elseif ($Value -is [string]) { $Value }
+        elseif ($Value -is [array]) { ConvertTo-Json -InputObject $Value -Depth 20 -Compress }
+        else { ConvertTo-Json -InputObject $Value -Depth 20 -Compress }
+    return [pscustomobject]@{
+        StatusCode = $Status
+        Content = [string]$content
+        Headers = $Headers
+    }
+}
+
+function Set-Mock([object]$Fixture, [string]$Scenario) {
+    $assetBytes = @{}
+    $files = @{
+        1 = [IO.File]::ReadAllBytes($Fixture.IndexPath)
+        2 = [IO.File]::ReadAllBytes($Fixture.SignaturePath)
+        3 = [IO.File]::ReadAllBytes($Fixture.BundlePath)
+        4 = $Fixture.SellerBundleBytes
+    }
+    $assets = foreach ($id in 1..4) {
+        $data = $files[$id]
+        $name = switch ($id) {
+            1 { 'archive-index.json' }
+            2 { 'archive-index.sig.json' }
+            3 { $Fixture.BundleName }
+            4 { $Fixture.BundleName -replace '-buyer\.zip$', '-seller.zip' }
+        }
+        [pscustomobject]@{ id = $id; name = $name; state = 'uploaded'; size = $data.Length; digest = 'sha256:' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data)).ToLowerInvariant() }
+    }
+    $global:BuyerPublisherMockState = [pscustomobject]@{
+        Fixture = $Fixture; Scenario = $Scenario; Files = $files; Assets = @($assets)
+        Calls = [Collections.Generic.List[object]]::new(); RequestedPrivateAssetIds = [Collections.Generic.List[int]]::new()
+        PublicRelease = $null; Mutations = 0; Uploads = 0; FailureInjected = $false
+    }
+    $mock = {
+        [CmdletBinding()]
+        param([string]$Method,[string]$Uri,[hashtable]$Headers,[string]$Body,[string]$ContentType,
+            [string]$InFile,[string]$OutFile,[int]$TimeoutSec,[int]$MaximumRedirection,[switch]$SkipHttpErrorCheck)
+        $uriValue = [uri]$Uri
+        $path = $uriValue.AbsolutePath
+        $auth = if ($Headers) { [string]$Headers.Authorization } else { '' }
+        $global:BuyerPublisherMockState.Calls.Add([pscustomobject]@{ Method = $Method; Host = $uriValue.Host; Path = $path; Authorization = $auth; Body = $Body })
+
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases') {
+            return (Get-Response 200 ([pscustomobject]@{ full_name='Snidget-lab/private-releases'; private=$true; archived=$false; default_branch='main' }))
+        }
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases/releases/9001') {
+            $release = [pscustomobject]@{ id='9001'; tag_name=$global:BuyerPublisherMockState.Fixture.IndexTag; target_commitish='main'; draft=$true; prerelease=$true; assets=$global:BuyerPublisherMockState.Assets }
+            return (Get-Response 200 $release)
+        }
+        if ($Method -ceq 'GET' -and $path -match '^/repos/Snidget-lab/private-releases/releases/assets/(\d+)$') {
+            $id = [int]$Matches[1]
+            $global:BuyerPublisherMockState.RequestedPrivateAssetIds.Add($id)
+            if ($id -eq 4) { throw 'Publisher attempted to download seller bytes.' }
+            if ($OutFile) { [IO.File]::WriteAllText($OutFile, 'temporary redirect response') }
+            $redirectLocation = 'https://release-assets.githubusercontent.com/fixture/' + $id.ToString() + '?signature=synthetic'
+            return (Get-Response -Status 302 -Value $null -Headers @{ Location = $redirectLocation })
+        }
+        if ($Method -ceq 'GET' -and $uriValue.Host -ceq 'release-assets.githubusercontent.com') {
+            $id = [int]([regex]::Match($path, '/fixture/(\d+)$').Groups[1].Value)
+            if ($auth) { throw 'Private archive token was forwarded to a release CDN redirect.' }
+            if ($id -eq 4) { throw 'Publisher requested seller bundle bytes.' }
+            $fixtureBytes = $global:BuyerPublisherMockState.Files[$id]
+            if ($null -eq $fixtureBytes) { throw "Missing fixture bytes for redirected asset id $id from path '$path'." }
+            [IO.File]::WriteAllBytes($OutFile, $fixtureBytes)
+            return (Get-Response 200 $null)
+        }
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases') {
+            return (Get-Response 200 ([pscustomobject]@{ full_name='Snidget-lab/releases'; private=$false; archived=$false; default_branch='main' }))
+        }
+        if ($Method -ceq 'GET' -and $path -match '/releases/tags/') {
+            if ($global:BuyerPublisherMockState.PublicRelease) { return (Get-Response 200 $global:BuyerPublisherMockState.PublicRelease) }
+            return (Get-Response 404 ([pscustomobject]@{ message='Not Found' }))
+        }
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases/releases' -and
+            $uriValue.Query -match 'per_page=100') {
+            if ($global:BuyerPublisherMockState.Scenario -ceq 'higher-version') {
+                $id = $global:BuyerPublisherMockState.Fixture.ProductId
+                return (Get-Response 200 @([pscustomobject]@{ tag_name="$id-v2.0.1"; draft=$false; prerelease=$false }))
+            }
+            return (Get-Response 200 (,@()))
+        }
+        if ($Method -ceq 'GET' -and $path -match '/git/ref/tags/') { return (Get-Response 404 ([pscustomobject]@{ message='Not Found' })) }
+        if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'api.github.test' -and $path -ceq '/repos/Snidget-lab/releases/releases') {
+            $request = $Body | ConvertFrom-Json
+            $global:BuyerPublisherMockState.PublicRelease = [pscustomobject]@{
+                id = 700; tag_name=$request.tag_name; target_commitish=$request.target_commitish; name=$request.name; body=$request.body
+                draft=$request.draft; prerelease=$request.prerelease; assets=@(); make_latest=$request.make_latest
+            }
+            $global:BuyerPublisherMockState.Mutations++
+            return (Get-Response 201 $global:BuyerPublisherMockState.PublicRelease)
+        }
+        if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'uploads.github.test') {
+            if ($global:BuyerPublisherMockState.Scenario -ceq 'upload-failure-once' -and
+                $global:BuyerPublisherMockState.Uploads -eq 2 -and -not $global:BuyerPublisherMockState.FailureInjected) {
+                $global:BuyerPublisherMockState.FailureInjected = $true
+                return (Get-Response 500 ([pscustomobject]@{ message='fixture failure' }))
+            }
+            $name = [uri]::UnescapeDataString([System.Web.HttpUtility]::ParseQueryString($uriValue.Query)['name'])
+            $bytes = [IO.File]::ReadAllBytes($InFile)
+            $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+            $global:BuyerPublisherMockState.PublicRelease.assets += [pscustomobject]@{
+                id = 100 + $global:BuyerPublisherMockState.Uploads; name=$name; state='uploaded'; size=$bytes.Length; digest="sha256:$digest"
+            }
+            $global:BuyerPublisherMockState.Uploads++
+            $global:BuyerPublisherMockState.Mutations++
+            return (Get-Response 201 ([pscustomobject]@{ state='uploaded' }))
+        }
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases/releases/700') {
+            return (Get-Response 200 $global:BuyerPublisherMockState.PublicRelease)
+        }
+        if ($Method -ceq 'PATCH' -and $path -ceq '/repos/Snidget-lab/releases/releases/700') {
+            $request = $Body | ConvertFrom-Json
+            $global:BuyerPublisherMockState.PublicRelease.draft = $request.draft
+            $global:BuyerPublisherMockState.PublicRelease.prerelease = $request.prerelease
+            $global:BuyerPublisherMockState.PublicRelease.make_latest = $request.make_latest
+            $global:BuyerPublisherMockState.Mutations++
+            return (Get-Response 200 $global:BuyerPublisherMockState.PublicRelease)
+        }
+        throw "Unexpected mocked publisher request: $Method $($uriValue.Host)$path"
+    }.GetNewClosure()
+    Set-Item -Path 'Function:\global:Invoke-WebRequest' -Value $mock -Force
+}
+
+function Invoke-Publisher([object]$Fixture, [string]$Mode, [switch]$FixtureMode) {
+    $arguments = @{
+        Mode = $Mode; StageDirectory = $Fixture.Stage; ExpectedProductId = $Fixture.ProductId
+        LicenseKeyringFingerprint = $licenseFingerprint; BuyerArtifactPublicKeys = '1:11'
+        BuyerArtifactKeyFingerprint = $artifactFingerprint; UpdatePublicKeyring = $Fixture.UpdateKeyring
+        UpdateKeyringFingerprint = $Fixture.UpdateFingerprint; UpdateManifestKeyId = $updateKeyId
+        BuyerAuthenticodePin = $codePin; FixtureOnly = $FixtureMode
+    }
+    if ($Mode -eq 'Prepare') { $arguments.PrivateArchiveReleaseId = '9001' }
+    if ($FixtureMode) { $arguments.ApiRoot = 'https://api.github.test' }
+    & $publisher @arguments
+}
+
+try {
+    New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $signer -PathType Leaf)) {
+        & cargo build --manifest-path (Join-Path $PSScriptRoot 'heat3-update-manifest\Cargo.toml') --locked
+        if ($LASTEXITCODE -ne 0) { throw 'Could not build the update-manifest test signer.' }
+    }
+    $fixture = New-Fixture $testRoot
+    $index = Get-Content -LiteralPath $fixture.IndexPath -Raw | ConvertFrom-Json
+    $fixture | Add-Member -NotePropertyName IndexTag -NotePropertyValue $index.archive_release_tag -Force
+    $fixture.Stage = Join-Path $testRoot 'staged-from-private-archive'
+    New-Item -ItemType Directory -Path $fixture.Stage | Out-Null
+    $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN = 'fixture-read-token'
+    $env:HEAT3_PUBLIC_RELEASE_WRITE_TOKEN = 'fixture-write-token'
+    Set-Mock $fixture 'upload-failure-once'
+    Invoke-Publisher $fixture Prepare -FixtureMode | Out-Null
+    if (($global:BuyerPublisherMockState.RequestedPrivateAssetIds -join ',') -ne '1,2,3') {
+        throw 'Private archive preparation did not read exactly the index, signature, and buyer bundle.'
+    }
+    if (@($global:BuyerPublisherMockState.Calls | Where-Object { $_.Host -ceq 'release-assets.githubusercontent.com' -and $_.Authorization }).Count -gt 0) {
+        throw 'Private archive token was sent to a CDN redirect.'
+    }
+    Invoke-Publisher $fixture Validate -FixtureMode | Out-Null
+    Write-Output 'PASS: signed private archive staged without requesting seller bytes.'
+
+    Set-Mock $fixture 'upload-failure-once'
+    $failedAsExpected = $false
+    try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $failedAsExpected = $true }
+    if (-not $failedAsExpected -or -not $global:BuyerPublisherMockState.PublicRelease -or
+        -not $global:BuyerPublisherMockState.PublicRelease.draft -or
+        $global:BuyerPublisherMockState.PublicRelease.assets.Count -ne 2) {
+        throw 'Interrupted public upload did not leave only an unpublished, exact resumable draft.'
+    }
+    $mutationCount = $global:BuyerPublisherMockState.Mutations
+    Invoke-Publisher $fixture Publish -FixtureMode | Out-Null
+    if ($global:BuyerPublisherMockState.PublicRelease.draft -ne $false -or
+        $global:BuyerPublisherMockState.PublicRelease.prerelease -ne $false -or
+        $global:BuyerPublisherMockState.PublicRelease.make_latest -cne 'false' -or
+        $global:BuyerPublisherMockState.PublicRelease.assets.Count -ne 5 -or
+        @($global:BuyerPublisherMockState.PublicRelease.assets | Where-Object { $_.name -match 'seller|archive-index' }).Count -gt 0) {
+        throw 'Buyer publisher did not publish exactly the product-scoped five-file allowlist.'
+    }
+    if (@($global:BuyerPublisherMockState.Calls | Where-Object Path -match '/latest').Count -gt 0) {
+        throw 'Buyer publisher called the generic latest endpoint.'
+    }
+    $publishedMutations = $global:BuyerPublisherMockState.Mutations
+    Invoke-Publisher $fixture Publish -FixtureMode | Out-Null
+    if ($global:BuyerPublisherMockState.Mutations -ne $publishedMutations) {
+        throw 'Exact published retry performed a public mutation.'
+    }
+    Write-Output 'PASS: interrupted uploads resume exactly, publish with make_latest=false, and exact retries are read-only.'
+
+    Set-Mock $fixture 'higher-version'
+    $monotonicRejected = $false
+    try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $monotonicRejected = $true }
+    if (-not $monotonicRejected -or $global:BuyerPublisherMockState.Mutations -ne 0) {
+        throw 'Buyer publisher did not reject a non-monotonic version before mutation.'
+    }
+    Write-Output 'PASS: non-monotonic version rejected before public mutation.'
+
+    $badFixture = New-Fixture (Join-Path $testRoot 'tampered')
+    $badIndex = [IO.File]::ReadAllBytes($badFixture.IndexPath)
+    $badIndex[20] = $badIndex[20] -bxor 1
+    [IO.File]::WriteAllBytes($badFixture.IndexPath, $badIndex)
+    Set-Mock $badFixture 'valid'
+    $global:BuyerPublisherMockState.RequestedPrivateAssetIds.Clear()
+    $env:HEAT3_PUBLIC_RELEASE_WRITE_TOKEN = ''
+    $tamperRejected = $false
+    try { Invoke-Publisher $badFixture Validate -FixtureMode | Out-Null } catch { $tamperRejected = $true }
+    if (-not $tamperRejected) { throw 'Tampered signed archive index was accepted.' }
+    $noTokenRejected = $false
+    Set-Mock $fixture 'valid'
+    try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $noTokenRejected = $true }
+    if (-not $noTokenRejected -or $global:BuyerPublisherMockState.Calls.Count -ne 0) {
+        throw 'Publisher allowed API mutation without a destination token or before final validation.'
+    }
+    Write-Output 'PASS: tampered index rejected; local validation needs no public token.'
+
+    Write-Output 'Buyer publisher fixtures: PASS (seller isolation, index signature, allowlist, retry, monotonicity, and read-back).'
+} finally {
+    [Environment]::SetEnvironmentVariable('HEAT3_FIXTURE_UPDATE_SEED', $oldSeed, 'Process')
+    [Environment]::SetEnvironmentVariable('HEAT3_UPDATE_PUBLIC_KEYRING', $oldPublicKeyring, 'Process')
+    [Environment]::SetEnvironmentVariable('HEAT3_PRIVATE_ARCHIVE_READ_TOKEN', $oldReadToken, 'Process')
+    [Environment]::SetEnvironmentVariable('HEAT3_PUBLIC_RELEASE_WRITE_TOKEN', $oldWriteToken, 'Process')
+    if ($oldInvoke) { Set-Item -Path 'Function:\global:Invoke-WebRequest' -Value $oldInvoke.ScriptBlock -Force }
+    else { Remove-Item -Path 'Function:\global:Invoke-WebRequest' -ErrorAction SilentlyContinue }
+    if ($oldStateExists) { $global:BuyerPublisherMockState = $oldState }
+    else { Remove-Item -Path 'Variable:\global:BuyerPublisherMockState' -ErrorAction SilentlyContinue }
+    $tempBase = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $resolved = [IO.Path]::GetFullPath($testRoot)
+    if ($resolved.StartsWith($tempBase, [StringComparison]::OrdinalIgnoreCase) -and
+        $resolved -match 'heat3-buyer-publisher-tests-[0-9a-f]{32}$' -and (Test-Path -LiteralPath $resolved)) {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

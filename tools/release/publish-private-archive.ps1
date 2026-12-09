@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory = $true)][string]$SellerArtifactKeyFingerprint,
     [Parameter(Mandatory = $true)][string]$UpdateKeyringFingerprint,
     [Parameter(Mandatory = $true)][string]$UpdateManifestKeyId,
+    [string]$UpdatePublicKeyring = $env:HEAT3_UPDATE_PUBLIC_KEYRING,
+    [string]$UpdateManifestSignerPath = $(if ($env:HEAT3_UPDATE_MANIFEST_SIGNER) { $env:HEAT3_UPDATE_MANIFEST_SIGNER } else { Join-Path $PSScriptRoot 'heat3-update-manifest\target\debug\heat3-update-manifest.exe' }),
     [string]$ApiRoot = 'https://api.github.com',
     [switch]$LocalValidationOnly
 )
@@ -188,9 +190,26 @@ function Assert-ArchiveInput([string]$Directory) {
         throw 'Private archive input must be flat and contain no links or directories.'
     }
     $indexFiles = @($entries | Where-Object Name -CEQ 'archive-index.json')
-    if ($indexFiles.Count -ne 1 -or $entries.Count -ne 3) { throw 'Private archive input must contain exactly an index and two bundles.' }
+    $signatureFiles = @($entries | Where-Object Name -CEQ 'archive-index.sig.json')
+    if ($indexFiles.Count -ne 1 -or $signatureFiles.Count -ne 1 -or $entries.Count -ne 4) {
+        throw 'Private archive input must contain a signed index and exactly two bundles.'
+    }
     try { $index = Get-Content -LiteralPath $indexFiles[0].FullName -Raw | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'Private archive index is not valid JSON.' }
+    if ([string]::IsNullOrWhiteSpace($UpdatePublicKeyring) -or
+        -not (Test-Path -LiteralPath $UpdateManifestSignerPath -PathType Leaf)) {
+        throw 'The approved update-manifest public keyring and verifier are required for the private archive index.'
+    }
+    & $UpdateManifestSignerPath verify-archive-index `
+        --index $indexFiles[0].FullName `
+        --signature $signatureFiles[0].FullName `
+        --product-id ([string]$index.product_id) `
+        --version ([string]$index.version) `
+        --keyring $UpdatePublicKeyring `
+        --keyring-fingerprint $UpdateKeyringFingerprint `
+        --primary-key-id $UpdateManifestKeyId `
+        --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/'
+    if ($LASTEXITCODE -ne 0) { throw 'Private archive index signature verification failed.' }
     if ($index.schema_version -ne 3 -or $index.source_repository -cne 'Snidget-lab/heat-toolkit' -or
         $index.source_ref -cne 'refs/heads/main' -or $index.source_commit -cnotmatch '^[0-9a-f]{40}$' -or
         $index.coordinator_repository -cne 'Snidget-lab/releases' -or
@@ -218,7 +237,7 @@ function Assert-ArchiveInput([string]$Directory) {
     $buyers = @($index.bundles | Where-Object product_profile -CEQ 'buyer')
     $sellers = @($index.bundles | Where-Object product_profile -CEQ 'seller')
     if ($buyers.Count -ne 1 -or $sellers.Count -ne 1) { throw 'Private archive index must contain exactly one buyer and one seller bundle.' }
-    if (@($entries | Where-Object { $_.Name -cnotin @('archive-index.json', $buyers[0].name, $sellers[0].name) }).Count -gt 0) {
+    if (@($entries | Where-Object { $_.Name -cnotin @('archive-index.json', 'archive-index.sig.json', $buyers[0].name, $sellers[0].name) }).Count -gt 0) {
         throw 'Private archive input contains an unexpected file.'
     }
     $buyer = Assert-PrivateArchiveBundle -Root $root -Index $index -Bundle $buyers[0] `
@@ -233,6 +252,11 @@ function Assert-ArchiveInput([string]$Directory) {
             Name = 'archive-index.json'
             Sha256 = Get-FileSha256 $indexFiles[0].FullName
             Size = (Get-Item -LiteralPath $indexFiles[0].FullName).Length
+        }, [pscustomobject]@{
+            Path = $signatureFiles[0].FullName
+            Name = 'archive-index.sig.json'
+            Sha256 = Get-FileSha256 $signatureFiles[0].FullName
+            Size = (Get-Item -LiteralPath $signatureFiles[0].FullName).Length
         })
     }
 }
@@ -331,7 +355,7 @@ if ($uploadUri.Scheme -cne 'https' -or $uploadUri.Host -cne 'uploads.github.com'
 foreach ($asset in $archive.Assets) {
     $existing = @($remoteAssets | Where-Object Name -CEQ $asset.Name)
     if ($existing.Count -gt 0) { continue }
-    $contentType = if ($asset.Name -ceq 'archive-index.json') { 'application/json' } else { 'application/zip' }
+    $contentType = if ($asset.Name -in @('archive-index.json', 'archive-index.sig.json')) { 'application/json' } else { 'application/zip' }
     $assetUri = [uri]($uploadUri.AbsoluteUri + '?name=' + [uri]::EscapeDataString($asset.Name))
     try {
         $response = Invoke-WebRequest -Method POST -Uri $assetUri -Headers $headers -InFile $asset.Path `

@@ -21,9 +21,11 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 pub const SIGNATURE_DOMAIN_V1: &[u8] = b"heat-toolkit/update-manifest/v1\0";
+pub const ARCHIVE_INDEX_SIGNATURE_DOMAIN_V1: &[u8] = b"heat-toolkit/private-archive-index/v1\0";
 pub const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 pub const MAX_PAYLOAD_BYTES: usize = 8 * 1024;
 pub const MAX_ASSET_SIZE_BYTES: u64 = 2_000_000_000;
+pub const MAX_ARCHIVE_INDEX_BYTES: usize = 1024 * 1024;
 const KEYRING_FINGERPRINT_DOMAIN: &[u8] = b"heat-toolkit/update-public-keyring/v1\0";
 const RELEASE_REPOSITORY: &str = "Snidget-lab/releases";
 const RELEASE_GITHUB_PATH_PREFIX: &str = "/Snidget-lab/releases/releases/";
@@ -113,6 +115,17 @@ struct PayloadV1 {
     release_notes_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     release_notes: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveIndexSignatureV1 {
+    schema: u8,
+    key_id: String,
+    product_id: String,
+    version: String,
+    payload_sha256: String,
+    signature_base64: String,
 }
 
 struct ValidatedProfile {
@@ -251,6 +264,92 @@ pub fn verify_manifest_asset(
     Ok(())
 }
 
+/// Sign the exact private archive index bytes with a purpose-specific domain.
+pub fn sign_archive_index(
+    index_bytes: &[u8],
+    profile: &SigningProfile,
+    seed: &[u8; 32],
+) -> Result<Vec<u8>, ManifestError> {
+    if index_bytes.is_empty() || index_bytes.len() > MAX_ARCHIVE_INDEX_BYTES {
+        return Err(ManifestError::InvalidManifest);
+    }
+    let validated = validate_profile(profile)?;
+    let signing_key = SigningKey::from_bytes(seed);
+    if signing_key.verifying_key().to_bytes() != validated.primary_public_key {
+        return Err(ManifestError::SigningKeyMismatch);
+    }
+    let message = archive_index_message(profile, index_bytes);
+    let signature = signing_key.sign(&message);
+    let envelope = ArchiveIndexSignatureV1 {
+        schema: 1,
+        key_id: profile.primary_key_id.clone(),
+        product_id: profile.product_id.clone(),
+        version: profile.version.clone(),
+        payload_sha256: lower_hex(&Sha256::digest(index_bytes)),
+        signature_base64: URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+    };
+    let encoded = serde_json::to_vec(&envelope).map_err(|_| ManifestError::InvalidManifest)?;
+    verify_archive_index(index_bytes, &encoded, profile)?;
+    Ok(encoded)
+}
+
+/// Verify an archive index signature, its exact bytes, and its product/version binding.
+pub fn verify_archive_index(
+    index_bytes: &[u8],
+    signature_bytes: &[u8],
+    profile: &SigningProfile,
+) -> Result<(), ManifestError> {
+    if index_bytes.is_empty()
+        || index_bytes.len() > MAX_ARCHIVE_INDEX_BYTES
+        || signature_bytes.is_empty()
+        || signature_bytes.len() > MAX_ENVELOPE_BYTES
+    {
+        return Err(ManifestError::InvalidManifest);
+    }
+    let validated = validate_profile(profile)?;
+    let envelope: ArchiveIndexSignatureV1 =
+        serde_json::from_slice(signature_bytes).map_err(|_| ManifestError::InvalidManifest)?;
+    if serde_json::to_vec(&envelope).map_err(|_| ManifestError::InvalidManifest)? != signature_bytes
+        || envelope.schema != 1
+        || envelope.key_id != profile.primary_key_id
+        || envelope.product_id != profile.product_id
+        || envelope.version != profile.version
+        || envelope.payload_sha256 != lower_hex(&Sha256::digest(index_bytes))
+    {
+        return Err(ManifestError::InvalidManifest);
+    }
+    let signature_bytes = URL_SAFE_NO_PAD
+        .decode(&envelope.signature_base64)
+        .map_err(|_| ManifestError::InvalidManifest)?;
+    if URL_SAFE_NO_PAD.encode(&signature_bytes) != envelope.signature_base64 {
+        return Err(ManifestError::InvalidManifest);
+    }
+    let signature =
+        Signature::from_slice(&signature_bytes).map_err(|_| ManifestError::InvalidManifest)?;
+    let verifying_key = VerifyingKey::from_bytes(&validated.primary_public_key)
+        .map_err(|_| ManifestError::InvalidProfile)?;
+    verifying_key
+        .verify_strict(&archive_index_message(profile, index_bytes), &signature)
+        .map_err(|_| ManifestError::InvalidManifest)
+}
+
+fn archive_index_message(profile: &SigningProfile, index_bytes: &[u8]) -> Vec<u8> {
+    let mut message = Vec::with_capacity(
+        ARCHIVE_INDEX_SIGNATURE_DOMAIN_V1.len()
+            + profile.product_id.len()
+            + profile.version.len()
+            + index_bytes.len()
+            + 2,
+    );
+    message.extend_from_slice(ARCHIVE_INDEX_SIGNATURE_DOMAIN_V1);
+    message.extend_from_slice(profile.product_id.as_bytes());
+    message.push(0);
+    message.extend_from_slice(profile.version.as_bytes());
+    message.push(0);
+    message.extend_from_slice(index_bytes);
+    message
+}
+
 /// Read a seed from one named environment variable without exposing it in args.
 pub fn signing_seed_from_environment(name: &str) -> Result<Zeroizing<[u8; 32]>, ManifestError> {
     if !valid_environment_name(name) {
@@ -260,6 +359,23 @@ pub fn signing_seed_from_environment(name: &str) -> Result<Zeroizing<[u8; 32]>, 
     decode_hex_32(&encoded)
         .map(Zeroizing::new)
         .ok_or(ManifestError::InvalidProfile)
+}
+
+/// Derive a public-only update keyring description from one protected seed.
+pub fn public_keyring_from_seed(
+    seed: &[u8; 32],
+    key_id: &str,
+) -> Result<(String, String), ManifestError> {
+    if !valid_key_id(key_id) {
+        return Err(ManifestError::InvalidProfile);
+    }
+    let public = SigningKey::from_bytes(seed).verifying_key().to_bytes();
+    let mut keys = BTreeMap::new();
+    keys.insert(key_id.to_owned(), public);
+    Ok((
+        format!("{key_id}:{}", lower_hex(&public)),
+        keyring_fingerprint(&keys),
+    ))
 }
 
 /// Write a manifest to a new file without replacing an existing path.
@@ -566,6 +682,59 @@ mod tests {
         noncanonical.push(b' ');
         assert_eq!(
             verify_manifest_asset(asset, &noncanonical, &profile),
+            Err(ManifestError::InvalidManifest)
+        );
+    }
+
+    #[test]
+    fn signs_and_verifies_exact_private_archive_index_bytes() {
+        let (seed, profile) = fixture_key();
+        let index = br#"{"schema_version":3,"product_id":"1234567890abcdef1234567890abcdef","version":"2.0.0"}"#;
+        let signature = sign_archive_index(index, &profile, &seed).unwrap();
+        verify_archive_index(index, &signature, &profile).unwrap();
+
+        let mut tampered = index.to_vec();
+        tampered.push(b' ');
+        assert_eq!(
+            verify_archive_index(&tampered, &signature, &profile),
+            Err(ManifestError::InvalidManifest)
+        );
+        let mut wrong_product = profile.clone();
+        wrong_product.product_id = "ffffffffffffffffffffffffffffffff".into();
+        assert_eq!(
+            verify_archive_index(index, &signature, &wrong_product),
+            Err(ManifestError::InvalidManifest)
+        );
+        let mut wrong_version = profile;
+        wrong_version.version = "2.0.1".into();
+        assert_eq!(
+            verify_archive_index(index, &signature, &wrong_version),
+            Err(ManifestError::InvalidManifest)
+        );
+    }
+
+    #[test]
+    fn archive_index_signature_is_domain_separated_and_canonical() {
+        let (seed, profile) = fixture_key();
+        let index = b"trusted index bytes";
+        let signature_bytes = sign_archive_index(index, &profile, &seed).unwrap();
+        let generic_message = {
+            let mut message = SIGNATURE_DOMAIN_V1.to_vec();
+            message.extend_from_slice(index);
+            message
+        };
+        let envelope: ArchiveIndexSignatureV1 = serde_json::from_slice(&signature_bytes).unwrap();
+        let decoded = URL_SAFE_NO_PAD.decode(envelope.signature_base64).unwrap();
+        let signature = Signature::from_slice(&decoded).unwrap();
+        let verifying_key = SigningKey::from_bytes(&seed).verifying_key();
+        assert!(verifying_key
+            .verify_strict(&generic_message, &signature)
+            .is_err());
+
+        let mut noncanonical = signature_bytes;
+        noncanonical.push(b' ');
+        assert_eq!(
+            verify_archive_index(index, &noncanonical, &profile),
             Err(ManifestError::InvalidManifest)
         );
     }
