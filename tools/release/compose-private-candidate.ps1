@@ -86,6 +86,30 @@ function Get-FileSha256([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Copy-VerifiedCandidateFile([object]$Candidate, [string]$RelativePath, [string]$SourceRoot, [string]$Destination) {
+    $records = @($Candidate.Files | Where-Object path -CEQ $RelativePath)
+    if ($records.Count -ne 1 -or $records[0].sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        [long]$records[0].size_bytes -le 0 -or [long]$records[0].size_bytes -gt 536870912) {
+        throw 'Verified candidate inventory is missing or malformed.'
+    }
+    $record = $records[0]
+    $source = Resolve-RegularFile (Join-Path $SourceRoot $RelativePath.Replace('/', '\')) 'Verified candidate executable'
+    $inputStream = [IO.File]::Open($source, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputStream)).ToLowerInvariant()
+        if ($hash -cne $record.sha256 -or $inputStream.Length -ne [long]$record.size_bytes) {
+            throw 'Candidate executable changed after approved inventory validation.'
+        }
+        $inputStream.Position = 0
+        $outputStream = [IO.File]::Open($Destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+    } finally { $inputStream.Dispose() }
+    if ((Get-FileSha256 $Destination) -cne $record.sha256 -or
+        (Get-Item -LiteralPath $Destination).Length -ne [long]$record.size_bytes) {
+        throw 'Private work copy differs from approved candidate inventory.'
+    }
+}
+
 function Get-ProcessEnvironment([string]$Name) {
     return [Environment]::GetEnvironmentVariable($Name, 'Process')
 }
@@ -418,9 +442,24 @@ try {
     $buyerExe = Join-Path $buyerWork 'heat3_povorotnik.exe'
     $buyerHelper = Join-Path $buyerWork 'heat-update-helper.exe'
     $sellerExe = Join-Path $sellerWork 'heat-license-manager.exe'
-    Copy-Item -LiteralPath (Join-Path $candidatePath 'buyer\heat3_povorotnik.exe') -Destination $buyerExe
-    Copy-Item -LiteralPath (Join-Path $candidatePath 'buyer\heat-update-helper.exe') -Destination $buyerHelper
-    Copy-Item -LiteralPath (Join-Path $candidatePath 'seller\heat-license-manager.exe') -Destination $sellerExe
+    Copy-VerifiedCandidateFile $candidate 'buyer/heat3_povorotnik.exe' $candidatePath $buyerExe
+    Copy-VerifiedCandidateFile $candidate 'buyer/heat-update-helper.exe' $candidatePath $buyerHelper
+    Copy-VerifiedCandidateFile $candidate 'seller/heat-license-manager.exe' $candidatePath $sellerExe
+
+    # Recheck the complete unsigned working inventory immediately before
+    # signing. The qualified worker must deny untrusted access to these
+    # writable work directories; signing itself necessarily modifies files.
+    foreach ($pair in @(
+        @{ Name = 'buyer/heat3_povorotnik.exe'; File = $buyerExe },
+        @{ Name = 'buyer/heat-update-helper.exe'; File = $buyerHelper },
+        @{ Name = 'seller/heat-license-manager.exe'; File = $sellerExe }
+    )) {
+        $record = @($candidate.Files | Where-Object path -CEQ $pair.Name)
+        if ($record.Count -ne 1 -or (Get-FileSha256 $pair.File) -cne $record[0].sha256 -or
+            (Get-Item -LiteralPath $pair.File).Length -ne [long]$record[0].size_bytes) {
+            throw 'Unsigned working inventory changed before signing.'
+        }
+    }
 
     Invoke-PinnedAuthenticode buyer Sign @($buyerExe, $buyerHelper) $authenticodeSigner $authMaterial.buyer
     Invoke-PinnedAuthenticode seller Sign @($sellerExe) $authenticodeSigner $authMaterial.seller

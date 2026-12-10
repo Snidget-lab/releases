@@ -834,6 +834,14 @@ if ($Mode -in @('Validate', 'Publish')) {
         throw 'Staged private archive index assets exceed their supported size.'
     }
     $bundleFiles = @($archiveFiles | Where-Object { $_.Name -cne 'archive-index.json' -and $_.Name -cne 'archive-index.sig.json' })
+    $archiveLocks = [Collections.Generic.List[IO.FileStream]]::new()
+    $buyerLocks = [Collections.Generic.List[IO.FileStream]]::new()
+    try {
+    # Deny write/delete to the index, detached signature and bundle across
+    # parse, signature verification, extraction and final archive readback.
+    foreach ($file in $archiveFiles) {
+        $archiveLocks.Add([IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read))
+    }
     try { $index = Get-Content -LiteralPath $indexPath -Raw | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'Staged private archive index is not valid JSON.' }
     $bundles = Assert-CanonicalIndex $index
@@ -842,6 +850,9 @@ if ($Mode -in @('Validate', 'Publish')) {
         throw 'Staged archive contains bytes outside the signed buyer bundle.'
     }
     $zipInfo = Expand-BuyerBundle $bundleFiles[0].FullName $index $bundles.Buyer $buyerPath
+    foreach ($record in @($bundles.Buyer.files)) {
+        $buyerLocks.Add((Open-PinnedBuyerFile (Join-Path $buyerPath $record.name) $record))
+    }
     $validated = Assert-BuyerPayload $index $buyerPath $zipInfo.ZipName
     if ($Mode -eq 'Publish') {
         Assert-PrivateArchiveInventory -Index $index -Bundles $bundles -IndexPath $indexPath -SignaturePath $signaturePath
@@ -863,4 +874,8 @@ if ($Mode -in @('Validate', 'Publish')) {
         }
     }
     else { Write-Output "Buyer candidate validated locally for Product ID $($index.product_id) version $($index.version); no network mutation performed." }
+    } finally {
+        foreach ($lock in $buyerLocks) { $lock.Dispose() }
+        foreach ($lock in $archiveLocks) { $lock.Dispose() }
+    }
 }

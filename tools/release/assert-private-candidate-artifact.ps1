@@ -77,11 +77,17 @@ $totalCandidateBytes = [long]$indexFile.Length + [long](($candidateFiles | Measu
 if ($totalCandidateBytes -gt 1073741824) {
     throw 'The uncompressed candidate exceeds the 1 GiB size limit.'
 }
+$indexStream = [IO.File]::Open($indexPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
 try {
-    $index = Get-Content -LiteralPath $indexPath -Raw | ConvertFrom-Json -Depth 20
-} catch {
-    throw "The private candidate index is not valid JSON: $($_.Exception.Message)"
-}
+    if ($indexStream.Length -le 0 -or $indexStream.Length -gt 1048576) {
+        throw 'Candidate index exceeds its supported size.'
+    }
+    $indexBytes = [byte[]]::new([int]$indexStream.Length)
+    $indexStream.ReadExactly($indexBytes, 0, $indexBytes.Length)
+    $candidateIndexSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($indexBytes)).ToLowerInvariant()
+    $index = [Text.UTF8Encoding]::new($false,$true).GetString($indexBytes) | ConvertFrom-Json -Depth 20
+} catch { throw 'The private candidate index is not valid bounded UTF-8 JSON.' }
+finally { $indexStream.Dispose() }
 $expectedIndexProperties = @(
     'schema_version', 'source_repository', 'source_ref', 'source_commit', 'source_tree_dirty',
     'fixture_only', 'source_run_id', 'source_run_attempt', 'product_id', 'public_build_diversifier',
@@ -184,11 +190,14 @@ foreach ($record in $records) {
     Assert-PeX64Binary -Path $filePath
 }
 
-$candidateIndexSha256 = (Get-FileHash -LiteralPath $indexPath -Algorithm SHA256).Hash.ToLowerInvariant()
+# Return the digest of the exact parsed bytes, not a later file read.
 Write-Host 'Private source candidate inventory and PE architecture: PASS.'
 return [pscustomobject]@{
     CandidateIndexSha256 = $candidateIndexSha256
     ProductId = [string]$index.product_id
     BuyerVersion = [string]$index.buyer_version
     SellerVersion = [string]$index.seller_version
+    Files = @(foreach ($record in $records) {
+        [pscustomobject]@{ path = [string]$record.path; sha256 = [string]$record.sha256; size_bytes = [long]$record.size_bytes }
+    })
 }

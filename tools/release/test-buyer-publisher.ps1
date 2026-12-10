@@ -261,7 +261,7 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
         Fixture = $Fixture; Scenario = $Scenario; Files = $files; Assets = @($assets)
         Calls = [Collections.Generic.List[object]]::new(); RequestedPrivateAssetIds = [Collections.Generic.List[int]]::new()
         PublicRelease = $null; Mutations = 0; Uploads = 0; FailureInjected = $false; PublicBytes = @{}
-        MockErrorType = ''
+        MockErrorType = ''; BlockedWrites = 0
     }
     $mock = {
         [CmdletBinding()]
@@ -288,6 +288,15 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
             return (Get-Response 200 ([pscustomobject]@{ full_name='Snidget-lab/heat-toolkit'; private=$true; archived=$false; default_branch='main' }))
         }
         if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat-toolkit/releases/9001') {
+            if ($global:BuyerPublisherMockState.Scenario -ceq 'try-change-verified-buyer') {
+                $fixture = $global:BuyerPublisherMockState.Fixture
+                $file = Join-Path $fixture.Stage "buyer/heat3_povorotnik-$($fixture.Version).msi"
+                try { [IO.File]::AppendAllText($file, 'synthetic concurrent write') }
+                catch [IO.IOException] { $global:BuyerPublisherMockState.BlockedWrites++ }
+                if ($global:BuyerPublisherMockState.BlockedWrites -ne 1) {
+                    throw 'Verified buyer file did not deny concurrent writing.'
+                }
+            }
             $target = $global:BuyerPublisherMockState.Fixture.SourceSha
             if ($global:BuyerPublisherMockState.Scenario -ceq 'wrong-private-target') { $target = 'f' * 40 }
             $release = [pscustomobject]@{ id='9001'; tag_name=$global:BuyerPublisherMockState.Fixture.IndexTag; target_commitish=$target; draft=$true; prerelease=$true; assets=$global:BuyerPublisherMockState.Assets }
@@ -363,6 +372,10 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
                 return (Get-Response 500 ([pscustomobject]@{ message='fixture failure' }))
             }
             $name = [uri]::UnescapeDataString([System.Web.HttpUtility]::ParseQueryString($uriValue.Query)['name'])
+            if ($global:BuyerPublisherMockState.Scenario -ceq 'try-change-verified-buyer') {
+                try { [IO.File]::AppendAllText($InFile, 'synthetic concurrent write') }
+                catch [IO.IOException] { $global:BuyerPublisherMockState.BlockedWrites++ }
+            }
             $bytes = [IO.File]::ReadAllBytes($InFile)
             $global:BuyerPublisherMockState.PublicBytes[$name] = $bytes
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
@@ -616,6 +629,13 @@ try {
         throw 'Published retry accepted an incorrect immutable tag target.'
     }
     Write-Output 'PASS: wrong published tag target rejected on read-only retry.'
+    Set-Mock $fixture 'try-change-verified-buyer'
+    Invoke-Publisher $fixture Publish -FixtureMode | Out-Null
+    if ($global:BuyerPublisherMockState.BlockedWrites -ne 6 -or
+        $global:BuyerPublisherMockState.PublicRelease.draft -ne $false) {
+        throw 'Expected staged and five projected-file concurrent writes to be denied.'
+    }
+    Write-Output 'PASS: staged buyer and projected upload bytes reject concurrent writes on Windows.'
 
     foreach ($leak in @('msi-boundary','zip-utf16','sidecar-pem')) {
         $leaky = New-Fixture (Join-Path $testRoot "leak-$leak") -Leak $leak

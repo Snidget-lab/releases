@@ -254,6 +254,42 @@ Add-Type -Path $Source -CompilerParameters $parameters
     }
     $fixtureArguments = $commonArguments.Clone()
     $fixtureArguments.FixtureOnly = $true
+    # Fault injection is confined to a temporary copy of the validator
+    # used by this fixture. Change a binary after validation and before
+    # composer copying, while leaving its approved index unchanged.
+    $mutatingValidator = Join-Path $root 'mutating-validator.ps1'
+    $validatorText = Get-Content -LiteralPath $candidateValidator -Raw
+    $returnAnchor = 'return [pscustomobject]@{'
+    if ([regex]::Matches($validatorText, [regex]::Escape($returnAnchor)).Count -ne 1) {
+        throw 'Fixture cannot identify the validated inventory return point.'
+    }
+    $validatorText = $validatorText.Replace($returnAnchor, @'
+$changed = Join-Path $CandidateDirectory 'buyer/heat3_povorotnik.exe'
+[IO.File]::AppendAllText($changed, 'synthetic change after inventory validation')
+return [pscustomobject]@{
+'@)
+    [IO.File]::WriteAllText($mutatingValidator, $validatorText, [Text.UTF8Encoding]::new($false))
+    $candidateExe = Join-Path $candidateRoot 'buyer/heat3_povorotnik.exe'
+    $originalExe = [IO.File]::ReadAllBytes($candidateExe)
+    $fixtureEnv = @{}
+    foreach ($name in $environmentNames) { $fixtureEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    $faultArguments = $fixtureArguments.Clone()
+    $faultArguments.CandidateValidatorPath = $mutatingValidator
+    $faultArguments.OutputDirectory = Join-Path $root 'fault-output'
+    $faultRejected = $false
+    try { & $composer @faultArguments | Out-Null }
+    catch {
+        if ($_.Exception.Message -cne 'Candidate executable changed after approved inventory validation.') { throw }
+        $faultRejected = $true
+    } finally {
+        [IO.File]::WriteAllBytes($candidateExe, $originalExe)
+        foreach ($name in $environmentNames) { Set-ProcessEnvironment $name $fixtureEnv[$name] }
+        $fixtureEnv.Clear()
+    }
+    if (-not $faultRejected -or @(Get-ChildItem -LiteralPath $faultArguments.OutputDirectory -File -Recurse).Count -ne 0) {
+        throw 'Changed candidate reached composition output.'
+    }
+    Write-Output 'PASS: candidate changed after validation rejected before signing.'
     & $composer @fixtureArguments | Out-Null
 
     $buyerOutput = Join-Path $commonArguments.OutputDirectory 'buyer'
