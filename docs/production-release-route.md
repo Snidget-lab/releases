@@ -26,6 +26,6 @@ The private product repository holds the source, secret-free candidate builds, p
 - Confidentiality review of actual installer contents and remaining historical exposure. Known-marker screening is supplementary, not proof of no secrets.
 - Explicit authorization of production after all preceding evidence is accepted.
 
-The live preflight remains fail-closed. Fixture-only CI uses synthetic keys, local packages and mocked publication, not real production approvals. The reserved fixture Product ID cannot enter production composition or archive/publish paths.
+The live preflight remains fail-closed. The composition wrapper rejects nonfixture signing, the private archive uploader permits only local verification or explicit fake-origin mock transport, and the buyer publisher rejects nonfixture network modes. These are migration interlocks, not a production executor. Fixture-only CI uses synthetic keys, local packages and mocked publication, not real production approvals. The reserved fixture Product ID cannot enter production composition or archive/publish paths.
 
 Do not dispatch authorization as a production action, provision secrets, sign, create releases, or mutate tags during HOLD. A successful fixture test is not permission to release. Exact private evidence belongs only in the private product repository.

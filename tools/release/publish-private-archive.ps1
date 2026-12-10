@@ -11,7 +11,8 @@ param(
     [string]$UpdatePublicKeyring = $env:HEAT3_UPDATE_PUBLIC_KEYRING,
     [string]$UpdateManifestSignerPath = $(if ($env:HEAT3_UPDATE_MANIFEST_SIGNER) { $env:HEAT3_UPDATE_MANIFEST_SIGNER } else { Join-Path $PSScriptRoot 'heat3-update-manifest\target\debug\heat3-update-manifest.exe' }),
     [string]$ApiRoot = 'https://api.github.com',
-    [switch]$LocalValidationOnly
+    [switch]$LocalValidationOnly,
+    [switch]$MockTransportOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -274,6 +275,17 @@ function Assert-ArchiveInput([string]$Directory) {
     }
 }
 
+# Local verification is available without a token. The production upload
+# adapter is not qualified. The only other route is an explicit test
+# transport with a fake origin and literal synthetic token.
+if (-not $LocalValidationOnly) {
+    $httpCommand = Get-Command Invoke-WebRequest -ErrorAction SilentlyContinue
+    if (-not $MockTransportOnly -or $ApiRoot -cne 'https://api.github.test' -or
+        $null -eq $httpCommand -or $httpCommand.CommandType -ne 'Function' -or
+        $env:HEAT3_PRIVATE_ARCHIVE_TOKEN -cne 'fixture-only-token') {
+        throw 'Production private archive upload is HOLD; only explicit mocked transport is permitted.'
+    }
+}
 $archive = Assert-ArchiveInput -Directory $ArchiveDirectory
 if ($LocalValidationOnly) {
     Write-Output 'Private archive handoff validated; no network request performed.'
@@ -283,8 +295,8 @@ if ([string]::IsNullOrWhiteSpace($env:HEAT3_PRIVATE_ARCHIVE_TOKEN)) {
     throw 'A repository-scoped GitHub App token is required for the private archive write.'
 }
 $api = [uri]$ApiRoot
-if ($api.Scheme -cne 'https' -or $api.Host -cne 'api.github.com' -or $api.UserInfo -or $api.Port -ne 443 -or $api.Query -or $api.Fragment) {
-    throw 'Private archive transport is limited to the canonical GitHub API origin.'
+if ($api.Scheme -cne 'https' -or $api.Host -cne 'api.github.test' -or $api.UserInfo -or $api.Port -ne 443 -or $api.Query -or $api.Fragment) {
+    throw 'Private archive transport is limited to the explicit synthetic API origin during HOLD.'
 }
 $headers = @{
     Accept = 'application/vnd.github+json'
@@ -363,7 +375,7 @@ foreach ($remote in $remoteAssets) {
 $uploadBase = [string]$release.upload_url -replace '\{\?name,label\}$', ''
 if ([string]::IsNullOrWhiteSpace($uploadBase)) { throw 'Private archive release has no upload endpoint.' }
 $uploadUri = [uri]$uploadBase
-if ($uploadUri.Scheme -cne 'https' -or $uploadUri.Host -cne 'uploads.github.com' -or
+if ($uploadUri.Scheme -cne 'https' -or $uploadUri.Host -cne 'uploads.github.test' -or
     $uploadUri.UserInfo -or $uploadUri.Port -ne 443 -or
     $uploadUri.Query -or $uploadUri.Fragment -or
     [long]$release.id -le 0 -or

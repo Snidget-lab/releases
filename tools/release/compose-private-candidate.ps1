@@ -36,6 +36,10 @@ $ErrorActionPreference = 'Stop'
 if ([bool]$FixtureOnly -ne ($ExpectedProductId -ceq '00000000000000000000000000000001')) {
     throw 'Reserved fixture Product ID requires fixture-only mode, and vice versa.'
 }
+# No production adapter is currently qualified. This tool is available
+# only for synthetic composition until a reviewed trusted worker binds
+# exact private authorization and signing capabilities to the operation.
+if (-not $FixtureOnly) { throw 'Production composition is HOLD; trusted private authorization adapter required.' }
 if ($BuyerRepository -cne 'Snidget-lab/releases' -or
     $BuyerReleaseUrl -cne 'https://github.com/Snidget-lab/releases/releases/') {
     throw 'Buyer destination must be the approved shared public release feed.'

@@ -257,12 +257,12 @@ $archiveHttpMock = {
             target_commitish = $target
             draft = [bool]$requestBody.draft
             prerelease = [bool]$requestBody.prerelease
-            upload_url = 'https://uploads.github.com/repos/Snidget-lab/heat-toolkit/releases/9001/assets{?name,label}'
+            upload_url = 'https://uploads.github.test/repos/Snidget-lab/heat-toolkit/releases/9001/assets{?name,label}'
             assets = @()
         }
         return (& $global:ArchiveMockResponseBuilder 201 $global:ArchiveMockState.CreatedRelease)
     }
-    if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'uploads.github.com') {
+    if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'uploads.github.test') {
         if (-not (Test-Path -LiteralPath $InFile -PathType Leaf)) { throw 'Mock upload input is missing.' }
         if ($global:ArchiveMockState.Mode -ceq 'upload-transport-failure') { throw 'Fixture upload transport failure with private URL.' }
         $name = [uri]::UnescapeDataString([System.Web.HttpUtility]::ParseQueryString($uriValue.Query)['name'])
@@ -306,7 +306,7 @@ $archiveHttpMock = {
 function Invoke-MockedArchivePublish([string]$ArchiveDirectory) {
     & $publish -ArchiveDirectory $ArchiveDirectory -LicenseKeyringFingerprint $licenseKeyringFingerprint `
         -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
-        -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -BuyerRepository $buyerRepository -BuyerReleaseUrl $buyerReleaseUrl | Out-Null
+        -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -BuyerRepository $buyerRepository -BuyerReleaseUrl $buyerReleaseUrl -ApiRoot 'https://api.github.test' -MockTransportOnly | Out-Null
 }
 
 function Test-ArchiveIndexRejected([string]$Name, [scriptblock]$Mutation, [string]$ArchiveDirectory) {
@@ -417,6 +417,18 @@ try {
     Write-Output 'ACCEPTED separate buyer and seller bundles with exact source-bound index'
 
     Set-ArchiveApiMock -Mode 'valid' -ArchiveDirectory $output
+    $liveRejected = $false
+    try {
+        & $publish -ArchiveDirectory $output -LicenseKeyringFingerprint $licenseKeyringFingerprint `
+            -BuyerArtifactKeyFingerprint $buyerArtifactKeyFingerprint -SellerArtifactKeyFingerprint $sellerArtifactKeyFingerprint `
+            -UpdateKeyringFingerprint $updateKeyringFingerprint -UpdateManifestKeyId $updateManifestKeyId -BuyerRepository $buyerRepository -BuyerReleaseUrl $buyerReleaseUrl | Out-Null
+    } catch {
+        if ($_.Exception.Message -cne 'Production private archive upload is HOLD; only explicit mocked transport is permitted.') { throw }
+        $liveRejected = $true
+    }
+    if (-not $liveRejected -or $global:ArchiveMockState.Calls.Count -ne 0) {
+        throw 'Unqualified archive upload reached HTTP transport.'
+    }
     Invoke-MockedArchivePublish -ArchiveDirectory $output
     if ($global:ArchiveMockState.RepositoryReads -ne 2 -or $global:ArchiveMockState.BranchReads -ne 2 -or $global:ArchiveMockState.Uploads -ne 4) {
         throw 'Private archive uploader did not re-read destination and default branch state after uploading every expected asset.'

@@ -509,6 +509,22 @@ try {
         }
     }
 
+    Set-Mock $fixture 'valid'
+    # Non-reserved production-format identity must still fail before any
+    # network read, token use, or public mutation while the adapter is HOLD.
+    $ordinary = $fixture.PSObject.Copy()
+    $ordinary.ProductId = '1234567890abcdef1234567890abcdef'
+    foreach ($mode in @('Prepare','Publish')) {
+        $liveRejected = $false
+        try { Invoke-Publisher $ordinary $mode | Out-Null }
+        catch {
+            if ($_.Exception.Message -cne 'Production buyer transport is HOLD; trusted private authorization adapter required.') { throw }
+            $liveRejected = $true
+        }
+        if (-not $liveRejected -or $global:BuyerPublisherMockState.Calls.Count -ne 0) {
+            throw 'Unqualified buyer transport reached HTTP.'
+        }
+    }
     Set-Mock $fixture 'upload-failure-once'
     $failedAsExpected = $false
     try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $failedAsExpected = $true }

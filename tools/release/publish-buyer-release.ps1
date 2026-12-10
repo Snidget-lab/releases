@@ -801,6 +801,9 @@ if ($ExpectedProductId -cnotmatch '^(?!0{32}$)[0-9a-f]{32}$' -or
 if (-not $FixtureOnly -and $ExpectedProductId -ceq '00000000000000000000000000000001') {
     throw 'Reserved fixture Product ID cannot enter production buyer publication.'
 }
+if (-not $FixtureOnly -and $Mode -ne 'Validate') {
+    throw 'Production buyer transport is HOLD; trusted private authorization adapter required.'
+}
 if ($FixtureOnly) {
     $httpCommand = Get-Command Invoke-WebRequest -ErrorAction SilentlyContinue
     if ($ExpectedProductId -cne '00000000000000000000000000000001' -or

@@ -252,6 +252,17 @@ Add-Type -Path $Source -CompilerParameters $parameters
     if (-not $modeRejected -or (Test-Path -LiteralPath $commonArguments.OutputDirectory)) {
         throw 'Composer did not reject reserved ID before composition.'
     }
+    $liveArguments = $commonArguments.Clone()
+    $liveArguments.ExpectedProductId = '1234567890abcdef1234567890abcdef'
+    $liveRejected = $false
+    try { & $composer @liveArguments | Out-Null }
+    catch {
+        if ($_.Exception.Message -cne 'Production composition is HOLD; trusted private authorization adapter required.') { throw }
+        $liveRejected = $true
+    }
+    if (-not $liveRejected -or (Test-Path -LiteralPath $commonArguments.OutputDirectory)) {
+        throw 'Unqualified production composition reached local output.'
+    }
     $fixtureArguments = $commonArguments.Clone()
     $fixtureArguments.FixtureOnly = $true
     # Fault injection is confined to a temporary copy of the validator
