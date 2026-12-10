@@ -245,6 +245,23 @@ Add-Type -Path $Source -CompilerParameters $parameters
         @(Compare-Object -ReferenceObject $expectedSeller -DifferenceObject $sellerNames -CaseSensitive).Count -gt 0) {
         throw 'Buyer/seller composer staging does not match the exact asset allowlists.'
     }
+    # Inspect the actual signed composer MSI without installing it. Its
+    # fixture provenance remains non-publishable and the production archive
+    # rejection below remains mandatory.
+    . (Join-Path $releaseRoot 'buyer-disclosure.ps1')
+    $zipExtract = Join-Path $root 'buyer-zip-inspection'
+    Expand-Archive -LiteralPath (Join-Path $buyerOutput 'heat3_povorotnik-2.0.0-20261209.zip') -DestinationPath $zipExtract
+    $disclosureIndex = [pscustomobject]@{
+        source_commit = $sourceSha
+        source_artifact_digest = $artifactDigest
+        candidate_index_sha256 = $indexSha
+        archive_release_tag = "heat3-$productId-v2.0.0-lm-v0.1.0-$($sourceSha.Substring(0,12))-r$sourceRunId"
+        source_run_id = $sourceRunId
+        source_artifact_id = $artifactId
+    }
+    Assert-BuyerMsiDisclosure $disclosureIndex (Join-Path $buyerOutput 'heat3_povorotnik-2.0.0.msi') `
+        (Join-Path $zipExtract 'heat3_povorotnik.exe') (Join-Path $zipExtract 'heat3_povorotnik.exe.integrity') $WixRoot
+    Write-Output 'PASS: signed composer buyer MSI extracted and screened; EXE and sidecar match signed ZIP.'
     $archiveOutput = Join-Path $root 'archive-output'
     $archiveArguments = @{
         BuyerDirectory = $buyerOutput

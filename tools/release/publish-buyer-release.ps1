@@ -38,63 +38,7 @@ $script:AllowedBuyerNames = @(
 
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
-function Assert-NoKnownPrivateBytes([string]$Path, [string[]]$Values) {
-    # Conservative supplementary screen, not proof of absence of secrets.
-    # Scan raw bytes in bounded chunks (including a boundary overlap) for
-    # ASCII/UTF-8 and UTF-16LE/BE representations. Never echo matched values.
-    $encoding = [Text.Encoding]::Latin1
-    $patterns = @(
-        foreach ($value in @($Values | Sort-Object -Unique)) {
-            if ([string]::IsNullOrWhiteSpace($value)) { throw 'Private disclosure screen has an empty policy value.' }
-            foreach ($codec in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode, [Text.Encoding]::BigEndianUnicode)) {
-                $encoding.GetString($codec.GetBytes($value))
-            }
-        }
-    )
-    $overlap = [int](($patterns | ForEach-Object Length | Measure-Object -Maximum).Maximum) - 1
-    $stream = [IO.File]::OpenRead($Path)
-    try {
-        if ($stream.Length -le 0 -or $stream.Length -gt 1073741824) {
-            throw 'Buyer disclosure screen cannot inspect this file size.'
-        }
-        $buffer = [byte[]]::new(1048576)
-        $tail = ''
-        while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-            $chunk = $tail + $encoding.GetString($buffer, 0, $read)
-            foreach ($pattern in $patterns) {
-                if ($chunk.IndexOf($pattern, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    throw 'Buyer disclosure screen detected a prohibited private marker.'
-                }
-            }
-            $tail = $chunk.Substring([Math]::Max(0, $chunk.Length - $overlap))
-        }
-    } finally { $stream.Dispose() }
-}
-
-function Assert-BuyerDisclosureScreen([object]$Index, [string[]]$Paths) {
-    $values = @(
-        [string]$Index.source_commit,
-        [string]$Index.source_artifact_digest,
-        [string]$Index.candidate_index_sha256,
-        [string]$Index.archive_release_tag,
-        'Snidget-lab/heat-toolkit',
-        'Snidget-lab\heat-toolkit',
-        'Snidget-lab/private-releases',
-        'Snidget-lab\private-releases',
-        '-----BEGIN PRIVATE KEY-----',
-        '-----BEGIN RSA PRIVATE KEY-----',
-        '-----BEGIN EC PRIVATE KEY-----',
-        '-----BEGIN OPENSSH PRIVATE KEY-----',
-        'heat-license-manager.exe'
-    )
-    # Short numeric identifiers could occur innocently in a binary. Match
-    # their exact decimal bytes only for long IDs; all other lineage is
-    # excluded by the structured public provenance allowlist.
-    foreach ($id in @([string]$Index.source_run_id, [string]$Index.source_artifact_id)) {
-        if ($id -cmatch '^[0-9]{9,}$') { $values += $id }
-    }
-    foreach ($path in $Paths) { Assert-NoKnownPrivateBytes $path $values }
-}
+. (Join-Path $PSScriptRoot 'buyer-disclosure.ps1')
 
 function Assert-RegularDirectory([string]$Path, [string]$Purpose) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
@@ -498,6 +442,9 @@ function Assert-BuyerPayload([object]$Index, [string]$BuyerDirectory, [string]$Z
             [Environment]::SetEnvironmentVariable('HEAT3_CODESIGN_SELF_SIGNED', $null, 'Process')
             [Environment]::SetEnvironmentVariable('HEAT3_CODESIGN_CERT_SHA256', $null, 'Process')
         }
+        Assert-BuyerMsiDisclosure $Index $msiPath `
+            (Join-Path $payloadDirectory 'heat3_povorotnik.exe') `
+            (Join-Path $payloadDirectory 'heat3_povorotnik.exe.integrity')
     }
     return [pscustomobject]@{ Index = $Index; ZipName = $ZipName; Names = @($files | Sort-Object Name | ForEach-Object Name) }
 }

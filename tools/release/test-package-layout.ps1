@@ -50,7 +50,38 @@ try {
         @(Get-ChildItem -LiteralPath $sellerOutput -Recurse -File | Where-Object Name -Match 'povorotnik|update.helper').Count -gt 0) {
         throw 'Buyer and seller package outputs crossed profile boundaries.'
     }
-    Write-Output 'PASS: coordinator-owned WiX package layout produced and inspected 2 MSI files and 2 profile-isolated ZIP files.'
+    . (Join-Path $PSScriptRoot 'buyer-disclosure.ps1')
+    $index = [pscustomobject]@{
+        source_commit = 'a' * 40
+        source_artifact_digest = 'sha256:' + ('b' * 64)
+        candidate_index_sha256 = 'c' * 64
+        archive_release_tag = 'synthetic-private-archive-tag'
+        source_run_id = '123456789'
+        source_artifact_id = '987654321'
+    }
+    $msi = Join-Path $buyerOutput 'heat3_povorotnik-2.0.0.msi'
+    $exe = Join-Path $buyer 'heat3_povorotnik.exe'
+    $integrity = Join-Path $buyer 'heat3_povorotnik.exe.integrity'
+    Assert-BuyerMsiDisclosure $index $msi $exe $integrity $WixRoot
+    # A marker that is present in the embedded helper's decompressed
+    # bytes. The detector must reject it even if the CAB compresses it.
+    $index.archive_release_tag = 'synthetic buyer update helper bytes'
+    $rejected = $false
+    try { Assert-BuyerMsiDisclosure $index $msi $exe $integrity $WixRoot }
+    catch {
+        if ($_.Exception.Message -cne 'Buyer disclosure screen detected a prohibited private marker.') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected) { throw 'Embedded helper marker escaped MSI inspection.' }
+    $index.archive_release_tag = 'synthetic-private-archive-tag'
+    $rejected = $false
+    try { Assert-BuyerMsiDisclosure $index $msi (Join-Path $seller 'heat-license-manager.exe') $integrity $WixRoot }
+    catch {
+        if ($_.Exception.Message -cne 'Buyer MSI executable or integrity sidecar differs from the signed ZIP.') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected) { throw 'MSI inspection accepted a mismatching executable.' }
+    Write-Output 'PASS: coordinator-owned WiX package layout, decompressed helper disclosure rejection, and exact MSI/ZIP payload identity.'
 } finally {
     if (Test-Path -LiteralPath $root) {
         $resolved = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $root).Path)
