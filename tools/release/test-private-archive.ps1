@@ -178,6 +178,7 @@ function Set-ArchiveApiMock([string]$Mode, [string]$ArchiveDirectory) {
         RepositoryReads = 0
         BranchReads = 0
         Uploads = 0
+        UploadedBytes = @{}
         Calls = [Collections.Generic.List[object]]::new()
         CreatedRelease = $null
     }
@@ -264,6 +265,15 @@ $archiveHttpMock = {
     if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'uploads.github.com') {
         if (-not (Test-Path -LiteralPath $InFile -PathType Leaf)) { throw 'Mock upload input is missing.' }
         if ($global:ArchiveMockState.Mode -ceq 'upload-transport-failure') { throw 'Fixture upload transport failure with private URL.' }
+        $name = [uri]::UnescapeDataString([System.Web.HttpUtility]::ParseQueryString($uriValue.Query)['name'])
+        if ([string]::IsNullOrWhiteSpace($name) -or $global:ArchiveMockState.UploadedBytes.ContainsKey($name)) {
+            throw 'Unexpected missing or duplicate mock archive upload name.'
+        }
+        # The remote model owns its own copy of the exact transferred bytes.
+        # It never reconstructs remote evidence by reading local staging.
+        [byte[]]$bytes = [IO.File]::ReadAllBytes($InFile)
+        if ($global:ArchiveMockState.Mode -ceq 'corrupt-transferred-bytes') { $bytes[0] = $bytes[0] -bxor 1 }
+        $global:ArchiveMockState.UploadedBytes[$name] = $bytes
         $global:ArchiveMockState.Uploads++
         return (& $global:ArchiveMockResponseBuilder 201 ([pscustomobject]@{ state = 'uploaded' }))
     }
@@ -273,10 +283,11 @@ $archiveHttpMock = {
         $target = [string]$release.target_commitish
         if ($global:ArchiveMockState.Mode -ceq 'final-target-mismatch') { $target = 'f' * 40 }
         $assets = @(
-            Get-ChildItem -LiteralPath $global:ArchiveMockState.ArchiveDirectory -File | ForEach-Object {
-                $digest = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            foreach ($name in $global:ArchiveMockState.UploadedBytes.Keys) {
+                [byte[]]$bytes = $global:ArchiveMockState.UploadedBytes[$name]
+                $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
                 if ($global:ArchiveMockState.Mode -ceq 'remote-digest-mismatch') { $digest = 'f' * 64 }
-                [pscustomobject]@{ name = $_.Name; size = $_.Length; digest = "sha256:$digest"; state = 'uploaded' }
+                [pscustomobject]@{ name = $name; size = $bytes.Length; digest = "sha256:$digest"; state = 'uploaded' }
             }
         )
         $readback = [pscustomobject]@{
@@ -410,7 +421,14 @@ try {
     if ($global:ArchiveMockState.RepositoryReads -ne 2 -or $global:ArchiveMockState.BranchReads -ne 2 -or $global:ArchiveMockState.Uploads -ne 4) {
         throw 'Private archive uploader did not re-read destination and default branch state after uploading every expected asset.'
     }
-    Write-Output 'ACCEPTED mocked private draft upload with post-upload repository and release read-back'
+    foreach ($file in Get-ChildItem -LiteralPath $output -File) {
+        [byte[]]$remote = $global:ArchiveMockState.UploadedBytes[$file.Name]
+        if ($null -eq $remote -or $remote.Length -ne $file.Length -or
+            [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($remote)).ToLowerInvariant() -cne (Get-Hash $file.FullName)) {
+            throw 'Mock remote archive bytes differ from the actual source upload inventory.'
+        }
+    }
+    Write-Output 'ACCEPTED mocked private draft upload with independent transferred-byte read-back'
     if ($global:ArchiveMockState.CreatedRelease.target_commitish -cne $sourceSha) {
         throw 'Private archive draft did not target the exact source SHA.'
     }
@@ -426,6 +444,10 @@ try {
     Test-ArchiveUploadRejected 'archive repository becomes public after upload' 'repo-public-after-upload' $output
     Test-ArchiveUploadRejected 'archive default branch changes after upload' 'repo-branch-changed-after-upload' $output
     Test-ArchiveUploadRejected 'remote archive digest differs after upload' 'remote-digest-mismatch' $output
+    Test-ArchiveUploadRejected 'actual transferred bytes corrupted' 'corrupt-transferred-bytes' $output
+    if ($global:ArchiveMockState.Uploads -ne 4) {
+        throw 'Corrupted transport fixture did not reach independent remote digest verification.'
+    }
     Test-ArchiveUploadRejected 'asset upload transport fails' 'upload-transport-failure' $output
 
     Test-Rejected 'wrong source SHA' {} $wrongSha
