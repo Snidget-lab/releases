@@ -9,11 +9,16 @@ function Assert-NoKnownPrivateBytes([string]$Path, [string[]]$Values) {
         foreach ($value in @($Values | Sort-Object -Unique)) {
             if ([string]::IsNullOrWhiteSpace($value)) { throw 'Private disclosure screen has an empty policy value.' }
             foreach ($codec in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode, [Text.Encoding]::BigEndianUnicode)) {
-                $encoding.GetString($codec.GetBytes($value))
+                $category = if ($value -cmatch '^[0-9]{9,}$') { 'numeric-identifier' }
+                    elseif ($value.StartsWith('-----BEGIN ', [StringComparison]::Ordinal)) { 'key-header' }
+                    elseif ($value -match '^Snidget-lab[/\\]') { 'repository-marker' }
+                    elseif ($value -ceq 'heat-license-manager.exe') { 'seller-marker' }
+                    else { 'lineage-marker' }
+                [pscustomobject]@{ Bytes = $encoding.GetString($codec.GetBytes($value)); Category = $category }
             }
         }
     )
-    $overlap = [int](($patterns | ForEach-Object Length | Measure-Object -Maximum).Maximum) - 1
+    $overlap = [int](($patterns | ForEach-Object { $_.Bytes.Length } | Measure-Object -Maximum).Maximum) - 1
     $stream = [IO.File]::OpenRead($Path)
     try {
         if ($stream.Length -le 0 -or $stream.Length -gt 1073741824) {
@@ -24,8 +29,10 @@ function Assert-NoKnownPrivateBytes([string]$Path, [string[]]$Values) {
         while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
             $chunk = $tail + $encoding.GetString($buffer, 0, $read)
             foreach ($pattern in $patterns) {
-                if ($chunk.IndexOf($pattern, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    throw 'Buyer disclosure screen detected a prohibited private marker.'
+                if ($chunk.IndexOf($pattern.Bytes, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    $errorRecord = [InvalidOperationException]::new('Buyer disclosure screen detected a prohibited private marker.')
+                    $errorRecord.Data['DisclosureCategory'] = $pattern.Category
+                    throw $errorRecord
                 }
             }
             $tail = $chunk.Substring([Math]::Max(0, $chunk.Length - $overlap))

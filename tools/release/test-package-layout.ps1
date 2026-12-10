@@ -52,17 +52,23 @@ try {
     }
     . (Join-Path $PSScriptRoot 'buyer-disclosure.ps1')
     $index = [pscustomobject]@{
-        source_commit = 'a' * 40
-        source_artifact_digest = 'sha256:' + ('b' * 64)
-        candidate_index_sha256 = 'c' * 64
+        source_commit = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(20)).ToLowerInvariant()
+        source_artifact_digest = 'sha256:' + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+        candidate_index_sha256 = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
         archive_release_tag = 'synthetic-private-archive-tag'
-        source_run_id = '123456789'
-        source_artifact_id = '987654321'
+        source_run_id = '731946028571803216'
+        source_artifact_id = '849206157382940671'
     }
     $msi = Join-Path $buyerOutput 'heat3_povorotnik-2.0.0.msi'
     $exe = Join-Path $buyer 'heat3_povorotnik.exe'
     $integrity = Join-Path $buyer 'heat3_povorotnik.exe.integrity'
-    Assert-BuyerMsiDisclosure $index $msi $exe $integrity $WixRoot
+    try { Assert-BuyerMsiDisclosure $index $msi $exe $integrity $WixRoot }
+    catch {
+        if ($_.Exception.Data.Contains('DisclosureCategory')) {
+            Write-Output "Unexpected clean fixture disclosure category: $($_.Exception.Data['DisclosureCategory'])"
+        }
+        throw
+    }
     # A marker that is present in the embedded helper's decompressed
     # bytes. The detector must reject it even if the CAB compresses it.
     $index.archive_release_tag = 'synthetic buyer update helper bytes'
