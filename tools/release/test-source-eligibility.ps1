@@ -116,10 +116,10 @@ if ($eligible.SourceRunId -cne '987654321' -or $eligible.SourceRunAttempt -cne '
 $resolvedFromMain = & $guard -FixtureState $state
 if ($resolvedFromMain.SourceSha -cne $sha) { throw 'Source eligibility did not resolve the exact default branch SHA.' }
 $utcBoundary = Copy-State $state
-$utcBoundary.workflow_runs[0].created_at = '2026-12-09T12:30:00+02:00'
+$utcBoundary.workflow_runs[0].created_at = '2026-12-10T00:30:00+02:00'
 $utcEligible = & $guard -SourceSha $sha -FixtureState $utcBoundary
 if ($utcEligible.ArchiveDate -cne '20261209') {
-    throw 'Archive date did not use the exact source run timestamp normalized to UTC.'
+    throw 'Archive date did not preserve the timezone offset across the UTC date boundary.'
 }
 Write-Output 'ACCEPTED unprotected private main with exact SHA, merged PR, fresh independent approval, six green checks, successful candidate build, source-bound artifact and skipped source signing/publishing.'
 
@@ -220,5 +220,8 @@ Test-Rejected 'newer exact-SHA main run failed' {
 Test-Rejected 'source workflow run id is missing' { param($x) $x.workflow_runs[0].id = $null }
 Test-Rejected 'source workflow run attempt is missing' { param($x) $x.workflow_runs[0].run_attempt = $null }
 Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
+Test-Rejected 'source workflow run creation timestamp has no timezone' { param($x) $x.workflow_runs[0].created_at = '2026-12-09T10:30:00' }
+Test-Rejected 'PR merge timestamp has no timezone' { param($x) $x.associated_pull_requests[0].pull_request.merged_at = '2026-12-09T09:00:00' }
+Test-Rejected 'PR head timestamp has no timezone' { param($x) $x.associated_pull_requests[0].head_commit.commit.committer.date = '2026-12-09T08:00:00' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 61 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 64 fail-closed cases).'

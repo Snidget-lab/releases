@@ -1,3 +1,4 @@
+#Requires -Version 7.5
 param(
     [string]$Repository = 'Snidget-lab/heat-toolkit',
     [string]$SourceSha = '',
@@ -19,6 +20,12 @@ if ($SourceSha -and $SourceSha -cnotmatch '^[0-9a-f]{40}$') {
 }
 $requiredChecks = @('rust-client','rust-msrv','license-admin','offline-license-vault','hostile-input-fuzz','release-secret-scan')
 $requiredJobs = $requiredChecks + @('release-candidate-build')
+
+function ConvertFrom-GitHubJson([string]$Json) {
+    # Preserve the original timestamp strings including their explicit timezone.
+    # Invoke-RestMethod's automatic JSON conversion can erase that evidence.
+    return (ConvertFrom-Json -InputObject $Json -Depth 100 -DateKind String -ErrorAction Stop)
+}
 
 function ConvertTo-StrictTimestamp([string]$Text, [string]$Label) {
     $parsed = [DateTimeOffset]::MinValue
@@ -247,7 +254,8 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
 }
 
 if ($FixtureState) {
-    Assert-SourceEligibility -State $FixtureState -Sha $SourceSha
+    $fixtureJson = ConvertTo-Json -InputObject $FixtureState -Depth 30
+    Assert-SourceEligibility -State (ConvertFrom-GitHubJson $fixtureJson) -Sha $SourceSha
     return
 }
 
@@ -262,7 +270,8 @@ $headers = @{
 $root = $ApiRoot.TrimEnd('/')
 function Get-GitHubJson([string]$Path) {
     try {
-        return Invoke-RestMethod -Method Get -Uri "$root/$Path" -Headers $headers
+        $response = Invoke-WebRequest -Method Get -Uri "$root/$Path" -Headers $headers -ErrorAction Stop
+        return (ConvertFrom-GitHubJson ([string]$response.Content))
     } catch {
         throw "A required GitHub source API read failed for '$Path'; release admission is closed."
     }
@@ -270,7 +279,7 @@ function Get-GitHubJson([string]$Path) {
 function Get-GitHubPages([string]$Path) {
     $items = [Collections.Generic.List[object]]::new()
     for ($page = 1; $page -le 100; $page++) {
-        $response = Get-GitHubJson "$Path?per_page=100&page=$page"
+        $response = Get-GitHubJson "${Path}?per_page=100&page=$page"
         $pageItems = @($response | Where-Object { $null -ne $_ })
         foreach ($item in $pageItems) { $items.Add($item) }
         if ($pageItems.Count -lt 100) { return @($items.ToArray()) }
