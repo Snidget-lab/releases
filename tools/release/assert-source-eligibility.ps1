@@ -39,20 +39,12 @@ function ConvertTo-StrictTimestamp([string]$Text, [string]$Label) {
 }
 
 function Assert-BuyerFeedBinding([object]$State) {
-    $name = [string]$State.buyer_feed.repository_name
-    $url = [string]$State.buyer_feed.url
-    if ($name -cnotmatch '^[A-Za-z0-9._-]{1,100}$' -or
-        $name.ToLowerInvariant() -cin @('releases', 'private-releases', 'heat-toolkit')) {
-        throw 'A separate buyer-only repository name must be explicitly configured; coordinator, source and archive repositories are forbidden.'
-    }
-    $fullName = "Snidget-lab/$name"
-    $expectedUrl = "https://github.com/$fullName/releases/"
-    if ($url -cne $expectedUrl -or
-        [string]$State.buyer_feed.repository_full_name -cne $fullName) {
-        throw 'Buyer feed repository and release URL do not identify the same separate Snidget-lab destination.'
-    }
-    if ([string]$State.source_metadata.update_destination -cne $expectedUrl) {
-        throw 'Source installer metadata does not point to the separately configured buyer-only feed. Production admission is closed.'
+    $expectedUrl = 'https://github.com/Snidget-lab/releases/releases/'
+    if ($State.buyer_feed.repository_name -cne 'releases' -or
+        $State.buyer_feed.repository_full_name -cne 'Snidget-lab/releases' -or
+        $State.buyer_feed.url -cne $expectedUrl -or
+        $State.source_metadata.update_destination -cne $expectedUrl) {
+        throw 'Source installer metadata and coordinator configuration must identify the approved shared public release feed.'
     }
 }
 

@@ -20,10 +20,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100}$' -or
-    $BuyerRepository.ToLowerInvariant() -cin @('snidget-lab/releases','snidget-lab/private-releases','snidget-lab/heat-toolkit') -or
-    $BuyerReleaseUrl -cne "https://github.com/$BuyerRepository/releases/") {
-    throw 'Buyer publication destination must be a separately configured buyer-only repository and canonical release URL.'
+if ($BuyerRepository -cne 'Snidget-lab/releases' -or
+    $BuyerReleaseUrl -cne 'https://github.com/Snidget-lab/releases/releases/') {
+    throw 'Buyer destination must be the approved shared public release feed.'
 }
 $script:ArchiveRepository = 'Snidget-lab/heat-toolkit'
 $script:PublicRepository = $BuyerRepository
@@ -579,23 +578,13 @@ function Invoke-Publication([object]$Validated) {
     $repo = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)" $null $token @(200)).Data
     if ($repo.full_name -cne $script:PublicRepository -or $repo.private -ne $false -or
         $repo.archived -eq $true -or $repo.default_branch -cne 'main') {
-        throw 'Buyer publication destination is not the configured separate public buyer-only repository on main.'
-    }
-    $branches = @((Invoke-GitHubJson GET "repos/$($script:PublicRepository)/branches?per_page=100" $null $token @(200)).Data)
-    if ($branches.Count -ne 1 -or $branches[0].name -cne 'main') {
-        throw 'Buyer-only feed must contain exactly one Git branch, main.'
+        throw 'Buyer publication destination is not the approved shared public release repository on main.'
     }
     $mainBranch = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)/branches/main" $null $token @(200)).Data
-    $tree = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)/git/trees/$($mainBranch.commit.sha)?recursive=1" $null $token @(200)).Data
-    $treeEntries = @($tree.tree)
-    $allowedRootFiles = @('README.md','LICENSE','SECURITY.md')
-    if ($tree.truncated -ne $false -or $treeEntries.Count -ne 3 -or
-        @($treeEntries | Where-Object { $_.type -cne 'blob' -or $_.path -cnotin $allowedRootFiles }).Count -gt 0 -or
-        @($allowedRootFiles | Where-Object {
-            $expectedPath = $_
-            @($treeEntries | Where-Object { $_.path -ceq $expectedPath }).Count -ne 1
-        }).Count -gt 0) {
-        throw 'Buyer feed contains non-allowlisted source, workflow or coordinator content; only minimal public documentation is permitted.'
+    if ($mainBranch.name -cne 'main' -or
+        [string]$mainBranch.commit.sha -cne [string]$Validated.Index.coordinator_commit -or
+        (-not $FixtureOnly -and [string]$env:GITHUB_SHA -cne [string]$Validated.Index.coordinator_commit)) {
+        throw 'Shared coordinator main or executing commit does not match the signed archive coordinator identity.'
     }
     $version = [string]$Validated.Index.version
     $productId = [string]$Validated.Index.product_id

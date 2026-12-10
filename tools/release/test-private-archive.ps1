@@ -20,8 +20,8 @@ $buyerArtifactKeyFingerprint = 'b' * 64
 $sellerArtifactKeyFingerprint = 'c' * 64
 $updateKeyringFingerprint = ''
 $updateManifestKeyId = 'heat3-update-1'
-$buyerRepository = 'Snidget-lab/heat3-buyer-fixture'
-$buyerReleaseUrl = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
+$buyerRepository = 'Snidget-lab/releases'
+$buyerReleaseUrl = 'https://github.com/Snidget-lab/releases/releases/'
 $updatePublicKeyring = ''
 $updateManifestSigner = Join-Path $PSScriptRoot 'heat3-update-manifest\target\debug\heat3-update-manifest.exe'
 $originalFixtureUpdateSeed = [Environment]::GetEnvironmentVariable('HEAT3_FIXTURE_UPDATE_SEED', 'Process')
@@ -144,7 +144,7 @@ function Invoke-Prepare([object]$Fixture, [string]$Output, [string]$Sha = $sourc
             --keyring $updatePublicKeyring `
             --keyring-fingerprint $updateKeyringFingerprint `
             --primary-key-id $updateManifestKeyId `
-            --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' `
+            --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' `
             --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED'
         if ($LASTEXITCODE -ne 0) { throw 'Could not sign the synthetic private archive index.' }
     }
@@ -400,8 +400,8 @@ try {
     Test-ArchiveIndexRejected 'malformed source artifact ID' { param($x) $x.source_artifact_id = '0' } $output
     Test-ArchiveIndexRejected 'malformed source artifact digest' { param($x) $x.source_artifact_digest = 'sha256:abc' } $output
     Test-ArchiveIndexRejected 'malformed coordinator commit' { param($x) $x.coordinator_commit = 'unknown' } $output
-    Test-ArchiveIndexRejected 'buyer feed repository changed' { param($x) $x.buyer_repository = 'Snidget-lab/releases' } $output
-    Test-ArchiveIndexRejected 'buyer feed URL changed' { param($x) $x.buyer_release_url = 'https://github.com/Snidget-lab/releases/releases/' } $output
+    Test-ArchiveIndexRejected 'buyer feed repository changed' { param($x) $x.buyer_repository = 'Snidget-lab/other' } $output
+    Test-ArchiveIndexRejected 'buyer feed URL changed' { param($x) $x.buyer_release_url = 'https://github.com/Snidget-lab/other/releases/' } $output
     Test-ArchiveIndexRejected 'malformed candidate index digest' { param($x) $x.candidate_index_sha256 = 'abc' } $output
     Write-Output 'ACCEPTED separate buyer and seller bundles with exact source-bound index'
 

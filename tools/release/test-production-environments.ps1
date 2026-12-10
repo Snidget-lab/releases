@@ -50,6 +50,7 @@ $fixture = [pscustomobject]@{
         archived = $false
         default_branch = 'main'
     }
+    coordinator_sha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
     rulesets = @(
         [pscustomobject]@{
             name = 'Protect shared release repository main'
@@ -82,23 +83,15 @@ $fixture = [pscustomobject]@{
         'source-read' = @([pscustomobject]@{ type = 'branch'; name = 'main' })
     }
     buyer_feed = [pscustomobject]@{
-        repository_name = 'heat3-buyer-fixture'
+        repository_name = 'releases'
         repository = [pscustomobject]@{
-            full_name = 'Snidget-lab/heat3-buyer-fixture'
+            full_name = 'Snidget-lab/releases'
             private = $false
             archived = $false
             default_branch = 'main'
         }
-        url = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
-        branches = @([pscustomobject]@{ name = 'main' })
-        tree = [pscustomobject]@{
-            truncated = $false
-            tree = @(
-                [pscustomobject]@{ path = 'README.md'; type = 'blob' }
-                [pscustomobject]@{ path = 'LICENSE'; type = 'blob' }
-                [pscustomobject]@{ path = 'SECURITY.md'; type = 'blob' }
-            )
-        }
+        url = 'https://github.com/Snidget-lab/releases/releases/'
+        main = [pscustomobject]@{ name = 'main'; commit = [pscustomobject]@{ sha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' } }
     }
 }
 
@@ -117,7 +110,7 @@ function Test-Rejected([string]$Name, [scriptblock]$Mutation) {
 
 Save-Fixture $fixture
 & $guard -FixturePath $fixturePath
-Write-Output 'ACCEPTED coordinator controls, strict required CI, two independent reviewers and separate minimal public buyer feed.'
+Write-Output 'ACCEPTED coordinator controls, strict required CI, two independent reviewers and shared public release feed.'
 
 Test-Rejected 'coordinator repository is private' { param($x) $x.repository.private = $true }
 Test-Rejected 'coordinator default branch changed' { param($x) $x.repository.default_branch = 'release' }
@@ -166,21 +159,24 @@ Test-Rejected 'source-read allows administrator bypass' { param($x) $x.environme
 Test-Rejected 'source-read administrator bypass configuration missing' { param($x) $x.environments.'source-read'.PSObject.Properties.Remove('can_admins_bypass') }
 Test-Rejected 'source-read allows a non-main branch' { param($x) $x.environment_branch_policies.'source-read'[0].name = 'develop' }
 Test-Rejected 'buyer feed is not configured' { param($x) $x.buyer_feed = $null }
-Test-Rejected 'buyer feed is the coordinator' {
+Test-Rejected 'buyer feed points to private source' {
     param($x)
-    $x.buyer_feed.repository_name = 'releases'
-    $x.buyer_feed.repository.full_name = 'Snidget-lab/releases'
-    $x.buyer_feed.url = 'https://github.com/Snidget-lab/releases/releases/'
+    $x.buyer_feed.repository_name = 'heat-toolkit'
+    $x.buyer_feed.repository.full_name = 'Snidget-lab/heat-toolkit'
+    $x.buyer_feed.url = 'https://github.com/Snidget-lab/heat-toolkit/releases/'
+}
+Test-Rejected 'buyer feed points to another public repository' {
+    param($x)
+    $x.buyer_feed.repository_name = 'other'
+    $x.buyer_feed.repository.full_name = 'Snidget-lab/other'
+    $x.buyer_feed.url = 'https://github.com/Snidget-lab/other/releases/'
 }
 Test-Rejected 'buyer feed is private' { param($x) $x.buyer_feed.repository.private = $true }
 Test-Rejected 'buyer feed default branch is not main' { param($x) $x.buyer_feed.repository.default_branch = 'release' }
-Test-Rejected 'buyer feed has an extra branch' { param($x) $x.buyer_feed.branches = @($x.buyer_feed.branches[0], [pscustomobject]@{name='dev'}) }
-Test-Rejected 'buyer feed contains coordinator tooling' {
-    param($x)
-    $x.buyer_feed.tree.tree += [pscustomobject]@{ path = '.github/workflows/release.yml'; type = 'blob' }
-}
+Test-Rejected 'buyer feed main moved' { param($x) $x.buyer_feed.main.commit.sha = ('f' * 40) }
+Test-Rejected 'buyer feed main response is another branch' { param($x) $x.buyer_feed.main.name = 'dev' }
 Test-Rejected 'buyer feed URL does not match repository' { param($x) $x.buyer_feed.url = 'https://github.com/Snidget-lab/other/releases/' }
-Test-Rejected 'buyer feed tree is truncated' { param($x) $x.buyer_feed.tree.truncated = $true }
+Test-Rejected 'coordinator SHA missing' { param($x) $x.coordinator_sha = '' }
 
 Remove-Item -LiteralPath $temp -Recurse -Force
-Write-Output 'Production environment fixture tests: PASS (1 eligible, 36 fail-closed cases).'
+Write-Output 'Production environment fixture tests: PASS (1 eligible, 37 fail-closed cases).'

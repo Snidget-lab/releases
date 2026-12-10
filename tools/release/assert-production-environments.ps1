@@ -6,47 +6,22 @@ $requiredCoordinatorCheck = 'Test coordinator release tooling on Windows'
 $requiredCoordinatorIntegrationId = 15368 # GitHub Actions, verified from the canonical check run
 
 function Assert-BuyerFeedConfiguration([object]$State) {
-    if ($null -eq $State.buyer_feed) {
-        throw 'Buyer-only feed configuration is missing; production signing and publishing are closed.'
+    $feed = $State.buyer_feed
+    if ($null -eq $feed -or $feed.repository_name -cne 'releases' -or
+        $feed.repository.full_name -cne 'Snidget-lab/releases' -or
+        $feed.repository.private -ne $false -or $feed.repository.archived -ne $false -or
+        $feed.repository.default_branch -cne 'main' -or
+        $feed.url -cne 'https://github.com/Snidget-lab/releases/releases/') {
+        throw 'Buyer destination must be the exact shared public coordinator/release feed on main.'
     }
-    $repo = $State.buyer_feed.repository
-    $repoName = [string]$State.buyer_feed.repository_name
-    if ($repoName -cnotmatch '^[A-Za-z0-9._-]{1,100}$' -or
-        $repoName.ToLowerInvariant() -cin @('releases', 'private-releases', 'heat-toolkit')) {
-        throw 'Set HEAT3_BUYER_FEED_REPOSITORY to an owner-approved repository name separate from coordinator, source and archive.'
+    if ([string]$State.coordinator_sha -cnotmatch '^[0-9a-f]{40}$' -or
+        $feed.main.name -cne 'main' -or
+        [string]$feed.main.commit.sha -cne [string]$State.coordinator_sha) {
+        throw 'Public coordinator main must match the exact preflighted commit.'
     }
-    $expectedFullName = "Snidget-lab/$repoName"
-    $expectedUrl = "https://github.com/$expectedFullName/releases/"
-    if ([string]$repo.full_name -cne $expectedFullName -or
-        $repo.private -ne $false -or
-        $repo.archived -ne $false -or
-        [string]$repo.default_branch -cne 'main' -or
-        [string]$State.buyer_feed.url -cne $expectedUrl) {
-        throw 'Configured buyer feed must be the exact separate public Snidget-lab repository, with main and its canonical GitHub Releases URL.'
-    }
-    $branches = @($State.buyer_feed.branches)
-    if ($branches.Count -ne 1 -or [string]$branches[0].name -cne 'main') {
-        throw 'Buyer-only feed must have exactly one Git branch, main.'
-    }
-    $tree = $State.buyer_feed.tree
-    if ($tree.truncated -ne $false) {
-        throw 'Buyer feed repository tree is truncated or inconclusive.'
-    }
-    $entries = @($tree.tree)
-    $allowed = @('README.md','LICENSE','SECURITY.md')
-    if ($entries.Count -ne 3) {
-        throw 'Buyer feed repository must contain only README.md, LICENSE and SECURITY.md; release assets are stored as GitHub Release assets.'
-    }
-    foreach ($entry in $entries) {
-        if ($entry.type -cne 'blob' -or [string]$entry.path -cnotin $allowed) {
-            throw 'Buyer feed contains non-allowlisted repository content or coordinator tooling.'
-        }
-    }
-    foreach ($path in $allowed) {
-        if (@($entries | Where-Object { [string]$_.path -ceq $path }).Count -ne 1) {
-            throw "Buyer feed is missing required minimal public file '$path'."
-        }
-    }
+    # The repository intentionally contains shared coordinator tooling and may
+    # have development branches. A tree shape is not a confidentiality proof.
+    # Confidentiality migration remains a separate mandatory release gate.
 }
 
 function Assert-ReleaseConfiguration([object]$State) {
@@ -154,7 +129,7 @@ function Assert-ReleaseConfiguration([object]$State) {
 if ($FixturePath) {
     $fixture = Get-Content -LiteralPath $FixturePath -Raw | ConvertFrom-Json -Depth 30
     Assert-ReleaseConfiguration $fixture
-    Write-Host 'Coordinator protections and separate buyer-only feed fixture: PASS.'
+    Write-Host 'Coordinator protections and shared public release feed fixture: PASS.'
     return
 }
 
@@ -200,19 +175,14 @@ foreach ($name in @('production-sign','production-publish','source-read')) {
 
 $buyerName = [string]$env:HEAT3_BUYER_FEED_REPOSITORY
 $buyerUrl = [string]$env:HEAT3_BUYER_FEED_URL
-if ([string]::IsNullOrWhiteSpace($buyerName) -or [string]::IsNullOrWhiteSpace($buyerUrl)) {
-    throw 'Owner decision required: configure the exact public buyer-only repository name and release URL in HEAT3_BUYER_FEED_REPOSITORY and HEAT3_BUYER_FEED_URL. The coordinator is not a buyer feed.'
+if ($buyerName -cne 'releases' -or $buyerUrl -cne 'https://github.com/Snidget-lab/releases/releases/') {
+    throw 'Configure the approved shared public releases repository and canonical URL.'
 }
-if ($buyerName -cnotmatch '^[A-Za-z0-9._-]{1,100}$') {
-    throw 'HEAT3_BUYER_FEED_REPOSITORY must be a repository name within Snidget-lab.'
-}
-$buyerFullName = "Snidget-lab/$buyerName"
-$buyerRepository = Get-GitHubJson "repos/$buyerFullName" -Anonymous
-$buyerBranches = Get-GitHubJson "repos/$buyerFullName/branches?per_page=100" -Anonymous
-$buyerMain = Get-GitHubJson "repos/$buyerFullName/branches/main" -Anonymous
-$buyerTree = Get-GitHubJson "repos/$buyerFullName/git/trees/$($buyerMain.commit.sha)?recursive=1" -Anonymous
+$buyerRepository = Get-GitHubJson "repos/$repository" -Anonymous
+$buyerMain = Get-GitHubJson "repos/$repository/branches/main" -Anonymous
 $state = [pscustomobject]@{
     repository = $repositoryState
+    coordinator_sha = [string]$env:GITHUB_SHA
     rulesets = @($rulesets)
     environments = $environments
     environment_branch_policies = $environmentBranchPolicies
@@ -220,9 +190,8 @@ $state = [pscustomobject]@{
         repository_name = $buyerName
         repository = $buyerRepository
         url = $buyerUrl
-        branches = @($buyerBranches)
-        tree = $buyerTree
+        main = $buyerMain
     }
 }
 Assert-ReleaseConfiguration $state
-Write-Host 'Coordinator protections and separate buyer-only feed: PASS.'
+Write-Host 'Coordinator protections and shared public release feed: PASS.'

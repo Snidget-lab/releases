@@ -36,11 +36,11 @@ $state = [pscustomobject]@{
         author = [pscustomobject]@{ login = 'source-author' }
         committer = [pscustomobject]@{ login = 'source-committer' }
     }
-    source_metadata = [pscustomobject]@{ update_destination = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/' }
+    source_metadata = [pscustomobject]@{ update_destination = 'https://github.com/Snidget-lab/releases/releases/' }
     buyer_feed = [pscustomobject]@{
-        repository_name = 'heat3-buyer-fixture'
-        repository_full_name = 'Snidget-lab/heat3-buyer-fixture'
-        url = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
+        repository_name = 'releases'
+        repository_full_name = 'Snidget-lab/releases'
+        url = 'https://github.com/Snidget-lab/releases/releases/'
     }
     workflow_actor = 'workflow-actor'
     workflow_triggering_actor = 'retry-actor'
@@ -177,12 +177,19 @@ Test-Rejected 'missing workflow initiator identity' { param($x) $x.workflow_acto
 Test-Rejected 'missing PR integration identity' { param($x) $x.associated_pull_requests[0].pull_request.merged_by.login = '' }
 Test-Rejected 'missing PR head commit timestamp' { param($x) $x.associated_pull_requests[0].head_commit.commit.committer.date = '' }
 Test-Rejected 'missing buyer feed repository' { param($x) $x.buyer_feed.repository_name = '' }
-Test-Rejected 'buyer feed is the coordinator' {
+Test-Rejected 'buyer feed is private source' {
     param($x)
-    $x.buyer_feed.repository_name = 'releases'
-    $x.buyer_feed.repository_full_name = 'Snidget-lab/releases'
-    $x.buyer_feed.url = 'https://github.com/Snidget-lab/releases/releases/'
-    $x.source_metadata.update_destination = 'https://github.com/Snidget-lab/releases/releases/'
+    $x.buyer_feed.repository_name = 'heat-toolkit'
+    $x.buyer_feed.repository_full_name = 'Snidget-lab/heat-toolkit'
+    $x.buyer_feed.url = 'https://github.com/Snidget-lab/heat-toolkit/releases/'
+    $x.source_metadata.update_destination = 'https://github.com/Snidget-lab/heat-toolkit/releases/'
+}
+Test-Rejected 'buyer feed is another public repo even when metadata matches' {
+    param($x)
+    $x.buyer_feed.repository_name = 'other'
+    $x.buyer_feed.repository_full_name = 'Snidget-lab/other'
+    $x.buyer_feed.url = 'https://github.com/Snidget-lab/other/releases/'
+    $x.source_metadata.update_destination = $x.buyer_feed.url
 }
 Test-Rejected 'buyer feed URL differs from repository' { param($x) $x.buyer_feed.url = 'https://github.com/Snidget-lab/other/releases/' }
 Test-Rejected 'source metadata does not bind the buyer feed' { param($x) $x.source_metadata.update_destination = $null }
@@ -224,4 +231,4 @@ Test-Rejected 'source workflow run creation timestamp has no timezone' { param($
 Test-Rejected 'PR merge timestamp has no timezone' { param($x) $x.associated_pull_requests[0].pull_request.merged_at = '2026-12-09T09:00:00' }
 Test-Rejected 'PR head timestamp has no timezone' { param($x) $x.associated_pull_requests[0].head_commit.commit.committer.date = '2026-12-09T08:00:00' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 64 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 65 fail-closed cases).'

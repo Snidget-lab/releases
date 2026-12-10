@@ -9,8 +9,8 @@ $sellerVersion = '0.1.0'
 $sourceSha = '0123456789abcdef0123456789abcdef01234567'
 $runId = '987654321'
 $updateKeyId = 'heat3-update-1'
-$buyerRepository = 'Snidget-lab/heat3-buyer-fixture'
-$buyerReleaseUrl = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
+$buyerRepository = 'Snidget-lab/releases'
+$buyerReleaseUrl = 'https://github.com/Snidget-lab/releases/releases/'
 $sourceAttempt = '2'
 $sourceArtifactId = '135792468'
 $sourceArtifactDigest = 'sha256:' + ('f' * 64)
@@ -55,7 +55,7 @@ function New-Fixture([string]$Root) {
     $manifestPath = Join-Path $buyer 'update-manifest-v1.json'
     & $signer sign --msi $msiPath --manifest $manifestPath --product-id $productId --version $version --repository $buyerRepository `
         --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
-        --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
+        --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the synthetic buyer update manifest.' }
 
     $records = foreach ($name in @($msiName, $zipName, 'update-manifest-v1.json')) {
@@ -155,10 +155,10 @@ function New-Fixture([string]$Root) {
     $signaturePath = Join-Path $archive 'archive-index.sig.json'
     & $signer sign-archive-index --index $indexPath --signature $signaturePath --product-id $productId `
         --version $version --repository $buyerRepository --keyring $keyring --keyring-fingerprint $keyringFingerprint --primary-key-id $updateKeyId `
-        --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
+        --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not sign the synthetic private archive index.' }
     return [pscustomobject]@{
-        Stage = $stage; Archive = $archive; Buyer = $buyer; ProductId = $productId; Version = $version; SourceSha = $sourceSha
+        Stage = $stage; Archive = $archive; Buyer = $buyer; ProductId = $productId; Version = $version; SourceSha = $sourceSha; CoordinatorSha = $coordinatorSha
         UpdateKeyring = $keyring; UpdateFingerprint = $keyringFingerprint; BundlePath = $bundlePath
         IndexPath = $indexPath; SignaturePath = $signaturePath; BundleName = $bundleName; SellerBundleBytes = $sellerBundleBytes
     }
@@ -234,27 +234,22 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
             [IO.File]::WriteAllBytes($OutFile, $fixtureBytes)
             return (Get-Response 200 $null)
         }
-        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat3-buyer-fixture') {
-            return (Get-Response 200 ([pscustomobject]@{ full_name='Snidget-lab/heat3-buyer-fixture'; private=$false; archived=$false; default_branch='main' }))
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases') {
+            return (Get-Response 200 ([pscustomobject]@{ full_name='Snidget-lab/releases'; private=$false; archived=$false; default_branch='main' }))
         }
-        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat3-buyer-fixture/branches' -and $uriValue.Query -match 'per_page=100') {
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases/branches' -and $uriValue.Query -match 'per_page=100') {
             return (Get-Response 200 @([pscustomobject]@{ name='main' }))
         }
-        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat3-buyer-fixture/branches/main') {
-            return (Get-Response 200 ([pscustomobject]@{ name='main'; commit=[pscustomobject]@{ sha='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' } }))
-        }
-        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat3-buyer-fixture/git/trees/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' -and $uriValue.Query -match 'recursive=1') {
-            return (Get-Response 200 ([pscustomobject]@{ truncated=$false; tree=@(
-                [pscustomobject]@{ path='README.md'; type='blob' }
-                [pscustomobject]@{ path='LICENSE'; type='blob' }
-                [pscustomobject]@{ path='SECURITY.md'; type='blob' }
-            ) }))
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases/branches/main') {
+            $head = $global:BuyerPublisherMockState.Fixture.CoordinatorSha
+            if ($global:BuyerPublisherMockState.Scenario -ceq 'coordinator-main-moved') { $head = 'f' * 40 }
+            return (Get-Response 200 ([pscustomobject]@{ name='main'; commit=[pscustomobject]@{ sha=$head } }))
         }
         if ($Method -ceq 'GET' -and $path -match '/releases/tags/') {
             if ($global:BuyerPublisherMockState.PublicRelease) { return (Get-Response 200 $global:BuyerPublisherMockState.PublicRelease) }
             return (Get-Response 404 ([pscustomobject]@{ message='Not Found' }))
         }
-        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat3-buyer-fixture/releases' -and
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases/releases' -and
             $uriValue.Query -match 'per_page=100') {
             if ($global:BuyerPublisherMockState.Scenario -ceq 'higher-version') {
                 $id = $global:BuyerPublisherMockState.Fixture.ProductId
@@ -263,7 +258,7 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
             return (Get-Response 200 (,@()))
         }
         if ($Method -ceq 'GET' -and $path -match '/git/ref/tags/') { return (Get-Response 404 ([pscustomobject]@{ message='Not Found' })) }
-        if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'api.github.test' -and $path -ceq '/repos/Snidget-lab/heat3-buyer-fixture/releases') {
+        if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'api.github.test' -and $path -ceq '/repos/Snidget-lab/releases/releases') {
             $request = $Body | ConvertFrom-Json
             $global:BuyerPublisherMockState.PublicRelease = [pscustomobject]@{
                 id = 700; tag_name=$request.tag_name; target_commitish=$request.target_commitish; name=$request.name; body=$request.body
@@ -289,10 +284,10 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
             $global:BuyerPublisherMockState.Mutations++
             return (Get-Response 201 ([pscustomobject]@{ state='uploaded' }))
         }
-        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat3-buyer-fixture/releases/700') {
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases/releases/700') {
             return (Get-Response 200 $global:BuyerPublisherMockState.PublicRelease)
         }
-        if ($Method -ceq 'PATCH' -and $path -ceq '/repos/Snidget-lab/heat3-buyer-fixture/releases/700') {
+        if ($Method -ceq 'PATCH' -and $path -ceq '/repos/Snidget-lab/releases/releases/700') {
             $request = $Body | ConvertFrom-Json
             $global:BuyerPublisherMockState.PublicRelease.draft = $request.draft
             $global:BuyerPublisherMockState.PublicRelease.prerelease = $request.prerelease
@@ -422,6 +417,14 @@ try {
     }
     Write-Output 'PASS: wrong private archive target rejected before publication.'
 
+    Set-Mock $fixture 'coordinator-main-moved'
+    $coordinatorDriftRejected = $false
+    try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $coordinatorDriftRejected = $true }
+    if (-not $coordinatorDriftRejected -or $global:BuyerPublisherMockState.Mutations -ne 0) {
+        throw 'Changed coordinator main reached public mutation.'
+    }
+    Write-Output 'PASS: coordinator main drift rejected before publication.'
+
     Set-Mock $fixture 'higher-version'
     $monotonicRejected = $false
     try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $monotonicRejected = $true }
@@ -444,7 +447,7 @@ try {
     Set-Mock $fixture 'valid'
     try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $noTokenRejected = $true }
     $publicDestinationCalls = @($global:BuyerPublisherMockState.Calls | Where-Object {
-        $_.Path -like '/repos/Snidget-lab/heat3-buyer-fixture*' -or $_.Host -ceq 'uploads.github.test'
+        $_.Path -like '/repos/Snidget-lab/releases*' -or $_.Host -ceq 'uploads.github.test'
     })
     if (-not $noTokenRejected -or $global:BuyerPublisherMockState.Mutations -ne 0 -or $publicDestinationCalls.Count -ne 0) {
         throw 'Publisher reached the public buyer destination or mutated an API without a destination token or before final validation.'

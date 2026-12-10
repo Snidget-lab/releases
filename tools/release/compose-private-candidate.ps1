@@ -33,10 +33,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100}\z' -or
-    $BuyerRepository.ToLowerInvariant() -cin @('snidget-lab/releases','snidget-lab/private-releases','snidget-lab/heat-toolkit') -or
-    $BuyerReleaseUrl -cne "https://github.com/$BuyerRepository/releases/") {
-    throw 'Buyer update manifest destination must be the separately configured buyer-only repository and canonical release URL.'
+if ($BuyerRepository -cne 'Snidget-lab/releases' -or
+    $BuyerReleaseUrl -cne 'https://github.com/Snidget-lab/releases/releases/') {
+    throw 'Buyer destination must be the approved shared public release feed.'
 }
 $allowedUrlRules = "github.com|/$BuyerRepository/releases/"
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {

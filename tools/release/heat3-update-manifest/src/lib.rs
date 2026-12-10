@@ -522,7 +522,7 @@ fn valid_buyer_repository(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
         && !matches!(
             name.to_ascii_lowercase().as_str(),
-            "releases" | "private-releases" | "heat-toolkit"
+            "private-releases" | "heat-toolkit"
         )
 }
 
@@ -833,6 +833,9 @@ mod tests {
         let (_, mut coordinator_profile) = fixture_key();
         coordinator_profile.repository = "Snidget-lab/releases".into();
         coordinator_profile.allowed_url_rules = "github.com|/Snidget-lab/releases/releases/".into();
+        assert!(validate_profile(&coordinator_profile).is_ok());
+        coordinator_profile.repository = "Snidget-lab/heat-toolkit".into();
+        coordinator_profile.allowed_url_rules = "github.com|/Snidget-lab/heat-toolkit/releases/".into();
         assert!(matches!(
             validate_profile(&coordinator_profile),
             Err(ManifestError::InvalidProfile)
