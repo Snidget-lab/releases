@@ -7,6 +7,8 @@ on:
       - '.github/workflows/heat3-production-sign.yml'
       - '.github/workflows/heat3-production-publish.yml'
       - '.github/workflows/heat3-release-preflight.yml'
+      - '.github/workflows/heat3-release-authorization.yml'
+      - 'tools/release/test-release-authorization-workflow.ps1'
       - 'docs/production-release-route.md'
       - 'tools/release/assert-source-eligibility.ps1'
       - 'tools/release/assert-production-environments.ps1'
@@ -39,6 +41,8 @@ on:
       - '.github/workflows/heat3-production-sign.yml'
       - '.github/workflows/heat3-production-publish.yml'
       - '.github/workflows/heat3-release-preflight.yml'
+      - '.github/workflows/heat3-release-authorization.yml'
+      - 'tools/release/test-release-authorization-workflow.ps1'
       - 'docs/production-release-route.md'
       - 'tools/release/assert-source-eligibility.ps1'
       - 'tools/release/assert-production-environments.ps1'
@@ -127,6 +131,10 @@ jobs:
       - name: Test separate production-publish workflow contract
         shell: pwsh
         run: pwsh -NoLogo -NoProfile -File tools/release/test-production-publish-workflow.ps1
+
+      - name: Test opaque release authorization without credentials
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-release-authorization-workflow.ps1
 
       - name: Test exact source eligibility and retry identity
         shell: pwsh

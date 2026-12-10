@@ -1,0 +1,74 @@
+name: HEAT3 opaque release authorization
+run-name: HEAT3 release authorization
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Random opaque 128-bit request ID from the trusted private executor; never enter a private SHA, archive ID or secret
+        required: true
+        type: string
+      operation:
+        description: Authorization purpose only
+        required: true
+        type: choice
+        options:
+          - sign
+          - publish
+
+permissions: {}
+
+jobs:
+  validate-request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      request_id: ${{ steps.request.outputs.request_id }}
+      operation: ${{ steps.request.outputs.operation }}
+    steps:
+      - name: Validate opaque request without resolving it
+        id: request
+        shell: pwsh
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'Snidget-lab/releases' -or
+              $env:GITHUB_REF -cne 'refs/heads/main' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+              $env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}\z') {
+            throw 'Authorization is limited to the canonical public coordinator main dispatch.'
+          }
+          if ($env:REQUEST_ID -cnotmatch '^(?!0{32}\z)[0-9a-f]{32}\z' -or
+              $env:OPERATION -cnotin @('sign', 'publish')) {
+            throw 'Invalid opaque request identifier or operation.'
+          }
+          "request_id=$env:REQUEST_ID" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "operation=$env:OPERATION" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+  approve-sign:
+    name: Authorize sign ${{ needs.validate-request.outputs.request_id }}
+    needs: validate-request
+    if: ${{ needs.validate-request.result == 'success' && needs.validate-request.outputs.operation == 'sign' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production-sign
+    steps:
+      - name: Record authorization only
+        shell: pwsh
+        run: |
+          Write-Output 'Signing authorization job completed. No signing or private data processing occurred.'
+
+  approve-publish:
+    name: Authorize publish ${{ needs.validate-request.outputs.request_id }}
+    needs: validate-request
+    if: ${{ needs.validate-request.result == 'success' && needs.validate-request.outputs.operation == 'publish' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production-publish
+    steps:
+      - name: Record authorization only
+        shell: pwsh
+        run: |
+          Write-Output 'Publication authorization job completed. No publication or private data processing occurred.'
