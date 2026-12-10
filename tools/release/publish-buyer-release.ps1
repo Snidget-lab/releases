@@ -528,6 +528,47 @@ function Compare-Version([string]$Left, [string]$Right) {
     return 0
 }
 
+function New-PublicBuyerProjection([object]$Validated, [string]$PrivateBuyerDirectory, [string]$PublicDirectory) {
+    # Never publish internal provenance or its checksum. Reconstruct the public
+    # description from verified buyer payload bytes and approved public identity.
+    $version = [string]$Validated.Index.version
+    $productId = [string]$Validated.Index.product_id
+    $names = @("heat3_povorotnik-$version.msi", [string]$Validated.ZipName, 'update-manifest-v1.json')
+    $records = @(foreach ($name in $names) {
+        $source = Join-Path $PrivateBuyerDirectory $name
+        $destination = Join-Path $PublicDirectory $name
+        $expectedHash = Get-Hash $source
+        $expectedSize = (Get-Item -LiteralPath $source).Length
+        [IO.File]::Copy($source, $destination, $false)
+        if ((Get-Hash $destination) -cne $expectedHash -or
+            (Get-Item -LiteralPath $destination).Length -ne $expectedSize) {
+            throw 'Public buyer projection changed a verified payload.'
+        }
+        [ordered]@{ name = $name; sha256 = $expectedHash; size_bytes = $expectedSize }
+    })
+    $publicProvenance = [ordered]@{
+        schema_version = 1
+        product_id = $productId
+        version = $version
+        platform = 'windows-x86_64'
+        artifacts = $records
+    }
+    $encoding = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText((Join-Path $PublicDirectory 'release-provenance.json'),
+        (($publicProvenance | ConvertTo-Json -Depth 6) + "`n"), $encoding)
+    $sumNames = @($names + 'release-provenance.json' | Sort-Object)
+    $sums = @(foreach ($name in $sumNames) {
+        "$(Get-Hash (Join-Path $PublicDirectory $name)) *$name"
+    })
+    [IO.File]::WriteAllText((Join-Path $PublicDirectory 'SHA256SUMS'), (($sums -join "`n") + "`n"), $encoding)
+    return [pscustomobject]@{
+        Index = $Validated.Index
+        ZipName = $Validated.ZipName
+        Names = @($sumNames + 'SHA256SUMS' | Sort-Object)
+        PublicDirectory = $PublicDirectory
+    }
+}
+
 function Invoke-Publication([object]$Validated) {
     if ([string]::IsNullOrWhiteSpace($env:HEAT3_PUBLIC_RELEASE_WRITE_TOKEN)) {
         throw 'A public-repository contents:write token is required only after buyer package validation.'
@@ -621,7 +662,7 @@ function Invoke-Publication([object]$Validated) {
         throw 'Existing public buyer draft contains an asset outside the exact publication allowlist.'
     }
     foreach ($remote in $assetState) {
-        $local = Join-Path $StageDirectory "buyer\$($remote.name)"
+        $local = Join-Path $Validated.PublicDirectory $remote.name
         if (-not (Test-Path -LiteralPath $local -PathType Leaf) -or
             $remote.digest -cne "sha256:$(Get-Hash $local)" -or
             [long]$remote.size -ne [long](Get-Item -LiteralPath $local).Length) {
@@ -630,7 +671,7 @@ function Invoke-Publication([object]$Validated) {
     }
     foreach ($name in $expectedFiles) {
         if (@($assetState | Where-Object name -CEQ $name).Count -eq 1) { continue }
-        $local = Join-Path $StageDirectory "buyer\$name"
+        $local = Join-Path $Validated.PublicDirectory $name
         $uploadHost = if ($FixtureOnly) { 'uploads.github.test' } else { 'uploads.github.com' }
         $uploadUri = "https://$uploadHost/repos/$($script:PublicRepository)/releases/$($release.id)/assets?name=$([uri]::EscapeDataString($name))"
         $contentType = if ($name.EndsWith('.msi')) { 'application/octet-stream' }
@@ -670,7 +711,7 @@ function Assert-PublicAssetsExact([object]$Release, [string[]]$ExpectedNames, [o
         throw 'Public release read-back contains missing or unexpected assets.'
     }
     foreach ($name in $ExpectedNames) {
-        $local = Join-Path $StageDirectory "buyer\$name"
+        $local = Join-Path $Validated.PublicDirectory $name
         $remote = @($assets | Where-Object name -CEQ $name)
         if ($remote.Count -ne 1 -or $remote[0].state -cne 'uploaded' -or
             $remote[0].digest -cne "sha256:$(Get-Hash $local)" -or
@@ -732,7 +773,14 @@ if ($Mode -in @('Validate', 'Publish')) {
     $validated = Assert-BuyerPayload $index $buyerPath $zipInfo.ZipName
     if ($Mode -eq 'Publish') {
         Assert-PrivateArchiveInventory -Index $index -Bundles $bundles -IndexPath $indexPath -SignaturePath $signaturePath
-        Invoke-Publication $validated
+        $publicDirectory = Join-Path $stageRoot ('public-buyer-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $publicDirectory -ErrorAction Stop | Out-Null
+        try {
+            $publicProjection = New-PublicBuyerProjection $validated $buyerPath $publicDirectory
+            Invoke-Publication $publicProjection
+        } finally {
+            Remove-Item -LiteralPath $publicDirectory -Recurse -Force -ErrorAction Stop
+        }
     }
     else { Write-Output "Buyer candidate validated locally for Product ID $($index.product_id) version $($index.version); no network mutation performed." }
 }

@@ -158,6 +158,10 @@ if ($FixturePath) {
     return
 }
 
+# Temporary fail-closed migration hold: the legacy live route is not authorized
+# for a shared coordinator/feed. Credential-free fixtures remain executable.
+throw 'Live production preflight is on hold pending reviewed shared-feed confidentiality migration.'
+
 if ([string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) {
     throw 'A read token is required to verify coordinator rulesets and deployment environments.'
 }

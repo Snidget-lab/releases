@@ -197,7 +197,7 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
     $global:BuyerPublisherMockState = [pscustomobject]@{
         Fixture = $Fixture; Scenario = $Scenario; Files = $files; Assets = @($assets)
         Calls = [Collections.Generic.List[object]]::new(); RequestedPrivateAssetIds = [Collections.Generic.List[int]]::new()
-        PublicRelease = $null; Mutations = 0; Uploads = 0; FailureInjected = $false
+        PublicRelease = $null; Mutations = 0; Uploads = 0; FailureInjected = $false; PublicBytes = @{}
     }
     $mock = {
         [CmdletBinding()]
@@ -278,6 +278,7 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
             }
             $name = [uri]::UnescapeDataString([System.Web.HttpUtility]::ParseQueryString($uriValue.Query)['name'])
             $bytes = [IO.File]::ReadAllBytes($InFile)
+            $global:BuyerPublisherMockState.PublicBytes[$name] = $bytes
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
             $global:BuyerPublisherMockState.PublicRelease.assets += [pscustomobject]@{
                 id = 100 + $global:BuyerPublisherMockState.Uploads; name=$name; state='uploaded'; size=$bytes.Length; digest="sha256:$digest"
@@ -363,6 +364,44 @@ try {
         @($global:BuyerPublisherMockState.PublicRelease.assets | Where-Object { $_.name -match 'seller|archive-index' }).Count -gt 0) {
         throw 'Buyer publisher did not publish exactly the product-scoped five-file allowlist.'
     }
+    $uploaded = $global:BuyerPublisherMockState.PublicBytes
+    $publicText = [Text.Encoding]::UTF8.GetString($uploaded['release-provenance.json'])
+    $publicRecord = $publicText | ConvertFrom-Json
+    $allowedFields = @('schema_version','product_id','version','platform','artifacts')
+    if ($publicRecord.schema_version -ne 1 -or $publicRecord.product_id -cne $productId -or
+        $publicRecord.version -cne $version -or $publicRecord.platform -cne 'windows-x86_64' -or
+        @($publicRecord.PSObject.Properties.Name).Count -ne $allowedFields.Count -or
+        @($publicRecord.PSObject.Properties.Name | Where-Object { $_ -cnotin $allowedFields }).Count -ne 0 -or
+        @($publicRecord.artifacts).Count -ne 3) {
+        throw 'Public provenance does not match the buyer-only projection schema.'
+    }
+    foreach ($record in $publicRecord.artifacts) {
+        if (@($record.PSObject.Properties.Name).Count -ne 3 -or
+            @($record.PSObject.Properties.Name | Where-Object { $_ -cnotin @('name','sha256','size_bytes') }).Count -ne 0 -or
+            $record.name -cnotin @("heat3_povorotnik-$version.msi","heat3_povorotnik-$version-20261209.zip",'update-manifest-v1.json') -or
+            $record.sha256 -cne (Get-Hash (Join-Path $fixture.Stage "buyer/$($record.name)")) -or
+            $record.sha256 -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$uploaded[$record.name])).ToLowerInvariant() -or
+            [long]$record.size_bytes -ne $uploaded[$record.name].Length) {
+            throw 'Public projection does not bind the exact verified buyer payload.'
+        }
+    }
+    $publicSums = [Text.Encoding]::UTF8.GetString($uploaded['SHA256SUMS'])
+    foreach ($privateValue in @($sourceSha,$runId,$sourceArtifactId,$sourceArtifactDigest,$candidateIndexSha,$coordinatorSha,'source_repository','source_commit','seller_version','archive_release_tag','Snidget-lab/heat-toolkit')) {
+        if ($publicText.Contains($privateValue, [StringComparison]::Ordinal) -or
+            $publicSums.Contains($privateValue, [StringComparison]::Ordinal)) {
+            throw 'Private lineage leaked into public metadata.'
+        }
+    }
+    $sumLines = @(foreach ($name in @($uploaded.Keys | Where-Object { $_ -cne 'SHA256SUMS' } | Sort-Object)) {
+        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$uploaded[$name])).ToLowerInvariant()
+        "$digest *$name"
+    })
+    if ($publicSums -cne (($sumLines -join "`n") + "`n")) { throw 'Public checksums do not bind the projected public assets.' }
+    $privateRecord = Get-Content -LiteralPath (Join-Path $fixture.Stage 'buyer/release-provenance.json') -Raw | ConvertFrom-Json
+    if ($privateRecord.schema_version -ne 7 -or $privateRecord.source_commit -cne $sourceSha) {
+        throw 'Public projection modified the internal provenance.'
+    }
+    Write-Output 'PASS: public projection preserves buyer payload bytes and excludes private lineage from published metadata.'
     if (@($global:BuyerPublisherMockState.Calls | Where-Object Path -match '/latest').Count -gt 0) {
         throw 'Buyer publisher called the generic latest endpoint.'
     }
