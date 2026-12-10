@@ -1,5 +1,7 @@
 # HEAT3 production release route
 
+> **Confidentiality note:** direct private source commit, PR and CI-run identifiers have been removed from this current document. Exact internal lineage belongs in private evidence. This change does not erase older public Git history, PRs or Actions logs; a broader audit remains necessary.
+
 > **Public control-plane retirement:** the three legacy private-input workflow definitions are now preserved only in `tools/release/reference-workflows/` and are not registered Actions workflows. Historical paths and claims below describe prior candidates, not current live capabilities. Only the opaque authorization workflow and credential-free CI are active in this candidate. No production dispatch, signing, or publishing is authorized.
 
 > **Migration HOLD — 2026-12-10:** the approved target is a private product repository for private releases and a shared public coordinator/release feed for buyer downloads. The historical separate-feed/archive design below is not authorization for live production. The legacy live preflight is disabled until the replacement privacy boundary, route, approvals and tests are reviewed. Public metadata must be constructed from a buyer-only allowlist; full internal evidence must never be copied into public releases. Public workflow inputs, logs, artifacts and caches must also be treated as public. Do not dispatch production workflows during migration.
@@ -105,11 +107,10 @@ archive.
    private key is environment-scoped: preflight uses `source-read`, while the
    post-approval signing recheck uses `production-sign` and the final pre-publication recheck uses `production-publish`; it is never a repository or
    caller-passed reusable-workflow secret.
-2. A secret-free builder was added by commit
-   `7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0` in source draft
-   [PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), currently
-   at head `feb556a165dd2d33c510069857356a96014dc172`. The PR is not merged and
-   the job has not run on `main`. It is gated to a push on `main`, all
+2. A secret-free builder was added to the private source candidate.
+   Exact source commit, PR and CI evidence belong in the private evidence record.
+   At that historical checkpoint the PR was not merged and
+   the job had not run on `main`. It is gated to a push on `main`, all
    six required source checks, and the non-secret
    `HEAT3_PRIVATE_CANDIDATE_BUILD_ENABLED=true` repository variable. It
    builds unsigned production-profile buyer, update-helper and seller EXEs
@@ -254,15 +255,9 @@ environment protection prevents the workflow operator from approving their
 own job; the actual independent reviewer still needs to be captured in release
 evidence.
 
-The live source state is not release-eligible. Source `main` remains unprotected under the current plan at
-`4fd1937fa6d04ff39942605d07a2bd439f84c216`; its latest push run
-[38173466104](https://github.com/Snidget-lab/heat-toolkit/actions/runs/38173466104)
-failed at `rust-client / Check source hygiene`. Draft source PR #153 remains at
-`bcd492f67896eb6cee418b56cce9bf45c6f0fa09`; draft PR #154 is at
-`feb556a165dd2d33c510069857356a96014dc172` and includes a merge of current
-`main`. Exact-head PR run
-[48240438174](https://github.com/Snidget-lab/heat-toolkit/actions/runs/48240438174)
-passed all six required checks, including `rust-client` source hygiene and
+At the historical checkpoint, source `main` remained unprotected under the current plan;
+its latest push CI failed at source hygiene. The draft source candidate included a merge
+of current `main` and its exact-head PR CI passed all six required checks, including `rust-client` source hygiene and
 `hostile-input-fuzz`. Its buyer regressions, STEP importer fixtures, unsigned
 release guards, and MSI install/upgrade/uninstall smoke passed. The optional
 Keygen CE checks were skipped. This green PR run is not a post-merge `main` push run:
@@ -319,10 +314,9 @@ publication workflow is implemented: it reads the signed index and buyer bundle
 only, validates them, then publishes the product-scoped buyer allowlist. Its
 mocked fixtures pass, but its credentialed run has not been dispatched.
 
-The source-ref and private-candidate-builder changes were introduced by commit
-`7241a4f3ad3d4695860eb7da7d55b0367c0c8ab0` in source draft
-[PR #154](https://github.com/Snidget-lab/heat-toolkit/pull/154), currently at
-head `feb556a165dd2d33c510069857356a96014dc172`. The provenance writer accepts
+The source-ref and private-candidate-builder changes were introduced in the private
+source candidate. Exact source lineage belongs in private evidence.
+The provenance writer accepts
 an exact source SHA/ref, and the buyer publisher accepts either
 `refs/heads/main` or the matching legacy version tag. Fixture checks cover both
 refs and reject an unprotected branch; the update-proxy environment test now
@@ -344,10 +338,9 @@ coordinator-owned signer builds, buyer/seller composition, private archive
 preparation, local archive validation, and an archive-scoped write token for the
 fixed private destination. Neither workflow has been run against a real
 candidate; the coordinator PR remains draft. There is no public repository
-write, public release, or public tag step in this workflow. The source draft contains a gated secret-free candidate builder and a Windows
-compile-only production-profile fixture check. The latest source PR head is
-`feb556a165dd2d33c510069857356a96014dc172`; it is not merged, and the new
-exact-head CI is still pending, so no eligible source artifact exists yet.
+write, public release, or public tag step in this workflow. The source draft contained a gated secret-free candidate builder and a Windows
+compile-only production-profile fixture check. At that historical checkpoint the source
+candidate was unmerged and exact-head CI was pending, so no eligible source artifact existed.
 
 Live settings read-back confirms that the public repository has the main and
 product-tag rulesets, a `source-read` environment limited to `main` with
@@ -388,10 +381,9 @@ The buyer repository is configured separately from the coordinator. The signer
 and client policy derive the allowed URL rule from the exact approved buyer
 repository; no fixed coordinator URL is accepted.
 A synthetic manifest signed by the coordinator crate was accepted by the
-source manifest signer and its runtime verifier from source SHA
-`be538b81f8a8c18dc664cc9d43dd53c3a2266fff`. This used only a temporary random
-fixture key and a synthetic MSI; the fixture files and local Cargo outputs were
-removed afterward.
+source manifest signer and its runtime verifier. The exact source identity belongs in private evidence.
+This used only a temporary random fixture key and a synthetic MSI; the fixture files
+and local Cargo outputs were removed afterward.
 
 The coordinator composer now invokes this crate after the post-approval
 candidate revalidation. There is still no release-eligible source artifact or
