@@ -2,7 +2,8 @@ $ErrorActionPreference = 'Stop'
 
 $workflow = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot './reference-workflows/heat3-production-publish.yml') -Raw), "`r`n", "`n")
 $publisher = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publish-buyer-release.ps1') -Raw), "`r`n", "`n")
-$preparer = [regex]::Match($publisher, '(?ms)^function Prepare-PrivateArchive\(.*?(?=^function Compare-Version\()')
+$writer = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publish-public-projection-fixture.ps1') -Raw
+$preparer = [regex]::Match($publisher, '(?ms)^function Prepare-PrivateArchive\(.*?(?=^function Open-PinnedBuyerFile\()')
 if (-not $preparer.Success) { throw 'Private buyer-only archive preparation function is missing.' }
 
 if ($workflow -notmatch '(?ms)^on:\s*\n\s+workflow_dispatch:\s*\n\s+inputs:\s*\n\s+private_archive_release_id:' -or
@@ -77,16 +78,16 @@ if ($downloadCalls.Count -ne 3 -or
     $preparer.Groups[0].Value -match '\$bundles\.Seller|sellerAsset|Seller\.id.*Download-GitHubAsset') {
     throw 'Private archive staging must request only index, signature, and buyer-bundle asset IDs.'
 }
-if ($publisher -match '/releases/latest' -or
-    $publisher -match 'repos/Snidget-lab/releases' -or
+if ($publisher -match '/releases/latest' -or $writer -match '/releases/latest' -or
+    $writer -match 'api\.github\.com|uploads\.github\.com|Snidget-lab/heat-toolkit' -or
     $publisher -notmatch 'Assert-PrivateArchiveInventory' -or
     $publisher -notmatch 'buyer_repository' -or
     $publisher -notmatch 'buyer_release_url' -or
     [regex]::Matches($publisher, '--repository \$BuyerRepository').Count -lt 2 -or
-    $publisher -notmatch 'make_latest = ''false''' -or
-    $publisher -notmatch '\$tag = "\$productId-v\$version"' -or
-    $publisher -notmatch 'Buyer release version must be newer than the latest published version' -or
-    $publisher -notmatch 'Assert-PublicAssetsExact \$published') {
+    $writer -notmatch 'make_latest = ''false''' -or
+    $writer -notmatch '\$tag = "\$productId-v\$version"' -or
+    $writer -notmatch 'Buyer release version must be newer than the latest published version' -or
+    $writer -notmatch 'Assert-PublicAssetsExact \$published') {
     throw 'Buyer publisher must use a monotonic product tag, never generic latest, and verify exact public read-back.'
 }
 

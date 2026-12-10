@@ -282,6 +282,12 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
         $path = $uriValue.AbsolutePath
         $auth = if ($Headers) { [string]$Headers.Authorization } else { '' }
         $global:BuyerPublisherMockState.Calls.Add([pscustomobject]@{ Method = $Method; Host = $uriValue.Host; Path = $path; Authorization = $auth; Body = $Body })
+        if ($path -match '^/repos/Snidget-lab/releases(?:$|/)' -or $uriValue.Host -ceq 'uploads.github.test') {
+            if ($env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN -or $env:HEAT3_FIXTURE_UPDATE_SEED -or
+                $auth -cne 'Bearer fixture-write-token') {
+                throw 'Public fixture HTTP received private capability or wrong writer token.'
+            }
+        }
 
         try {
         if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat-toolkit') {
@@ -666,6 +672,23 @@ try {
         throw 'Expected staged and five projected-file concurrent writes to be denied.'
     }
     Write-Output 'PASS: staged buyer and projected upload bytes reject concurrent writes on Windows.'
+    # The public writer rejects a descriptor contaminated with private
+    # lineage before touching the directory or HTTP.
+    Set-Mock $fixture 'valid'
+    $badDescriptor = [pscustomobject]@{
+        ProductId=$fixture.ProductId; Version=$fixture.Version; CoordinatorSha=$fixture.CoordinatorSha
+        PublicDirectory=$fixture.Stage; Names=@(); Records=@(); PrivateArchiveReleaseId='9001'
+    }
+    $rejected = $false
+    try { & (Join-Path $PSScriptRoot 'publish-public-projection-fixture.ps1') -Projection $badDescriptor | Out-Null }
+    catch {
+        if ($_.Exception.Message -cne 'Public projection descriptor contains unsupported identity or fields.') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected -or $global:BuyerPublisherMockState.Calls.Count -ne 0) {
+        throw 'Public fixture writer accepted private descriptor fields.'
+    }
+    Write-Output 'PASS: public writer rejects private descriptor fields and all public HTTP lacks private capability.'
 
     foreach ($leak in @('msi-boundary','zip-utf16','sidecar-pem')) {
         $leaky = New-Fixture (Join-Path $testRoot "leak-$leak") -Leak $leak
