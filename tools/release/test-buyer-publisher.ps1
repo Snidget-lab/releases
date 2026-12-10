@@ -30,7 +30,7 @@ if ($oldStateExists) { $oldState = $global:BuyerPublisherMockState }
 
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
-function New-Fixture([string]$Root) {
+function New-Fixture([string]$Root, [ValidateSet('none','msi-boundary','zip-utf16','sidecar-pem')][string]$Leak = 'none') {
     $stage = Join-Path $Root 'stage'
     $archive = Join-Path $stage 'archive'
     $buyer = Join-Path $stage 'buyer'
@@ -42,6 +42,21 @@ function New-Fixture([string]$Root) {
     [IO.File]::WriteAllBytes($msiPath, [Text.Encoding]::UTF8.GetBytes('synthetic signed MSI bytes'))
     [IO.File]::WriteAllText((Join-Path $payload 'heat3_povorotnik.exe'), 'synthetic fixture executable')
     [IO.File]::WriteAllText((Join-Path $payload 'heat3_povorotnik.exe.integrity'), 'synthetic fixture signature sidecar')
+    # Deliberately sign and hash contaminated synthetic packages, so rejection
+    # proves the disclosure screen rather than a broken signature/checksum.
+    if ($Leak -ceq 'msi-boundary') {
+        $stream = [IO.File]::OpenWrite($msiPath)
+        try {
+            $stream.SetLength(1048571)
+            $stream.Position = 1048571
+            $marker = [Text.Encoding]::ASCII.GetBytes($sourceSha)
+            $stream.Write($marker, 0, $marker.Length)
+        } finally { $stream.Dispose() }
+    } elseif ($Leak -ceq 'zip-utf16') {
+        [IO.File]::WriteAllText((Join-Path $payload 'heat3_povorotnik.exe'), 'Snidget-lab/heat-toolkit', [Text.Encoding]::Unicode)
+    } elseif ($Leak -ceq 'sidecar-pem') {
+        [IO.File]::WriteAllText((Join-Path $payload 'heat3_povorotnik.exe.integrity'), '-----BEGIN PRIVATE KEY----- synthetic marker only')
+    }
     $zipPath = Join-Path $buyer $zipName
     Compress-Archive -LiteralPath (Join-Path $payload 'heat3_povorotnik.exe'),(Join-Path $payload 'heat3_povorotnik.exe.integrity') `
         -DestinationPath $zipPath -CompressionLevel Optimal
@@ -329,6 +344,12 @@ try {
     $fixture = New-Fixture $testRoot
     $index = Get-Content -LiteralPath $fixture.IndexPath -Raw | ConvertFrom-Json
     $fixture | Add-Member -NotePropertyName IndexTag -NotePropertyValue $index.archive_release_tag -Force
+    $originalHashes = @{}
+    foreach ($name in @("heat3_povorotnik-$version.msi","heat3_povorotnik-$version-20261209.zip",'update-manifest-v1.json')) {
+        $originalHashes[$name] = Get-Hash (Join-Path $fixture.Buyer $name)
+    }
+    $originalBundleHash = Get-Hash $fixture.BundlePath
+    $originalProvenanceHash = Get-Hash (Join-Path $fixture.Buyer 'release-provenance.json')
     $fixture.Stage = Join-Path $testRoot 'staged-from-private-archive'
     New-Item -ItemType Directory -Path $fixture.Stage | Out-Null
     $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN = 'fixture-read-token'
@@ -342,7 +363,15 @@ try {
         throw 'Private archive token was sent to a CDN redirect.'
     }
     Invoke-Publisher $fixture Validate -FixtureMode | Out-Null
-    Write-Output 'PASS: signed private archive staged without requesting seller bytes.'
+    if ((Get-Hash (Join-Path $fixture.Stage "archive/$($fixture.BundleName)")) -cne $originalBundleHash) {
+        throw 'Staged private archive bundle differs from its original bytes.'
+    }
+    foreach ($name in $originalHashes.Keys) {
+        if ((Get-Hash (Join-Path $fixture.Stage "buyer/$name")) -cne $originalHashes[$name]) {
+            throw 'Staged buyer payload differs from the original pre-archive bytes.'
+        }
+    }
+    Write-Output 'PASS: signed private archive staged without requesting seller bytes; original bundle and buyer payload hashes preserved.'
 
     Set-Mock $fixture 'upload-failure-once'
     $failedAsExpected = $false
@@ -376,6 +405,7 @@ try {
         if (@($record.PSObject.Properties.Name).Count -ne 3 -or
             @($record.PSObject.Properties.Name | Where-Object { $_ -cnotin @('name','sha256','size_bytes') }).Count -ne 0 -or
             $record.name -cnotin @("heat3_povorotnik-$version.msi","heat3_povorotnik-$version-20261209.zip",'update-manifest-v1.json') -or
+            $record.sha256 -cne $originalHashes[$record.name] -or
             $record.sha256 -cne (Get-Hash (Join-Path $fixture.Stage "buyer/$($record.name)")) -or
             $record.sha256 -cne [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([byte[]]$uploaded[$record.name])).ToLowerInvariant() -or
             [long]$record.size_bytes -ne $uploaded[$record.name].Length) {
@@ -395,7 +425,8 @@ try {
     })
     if ($publicSums -cne (($sumLines -join "`n") + "`n")) { throw 'Public checksums do not bind the projected public assets.' }
     $privateRecord = Get-Content -LiteralPath (Join-Path $fixture.Stage 'buyer/release-provenance.json') -Raw | ConvertFrom-Json
-    if ($privateRecord.schema_version -ne 7 -or $privateRecord.source_commit -cne $sourceSha) {
+    if ($privateRecord.schema_version -ne 7 -or $privateRecord.source_commit -cne $sourceSha -or
+        (Get-Hash (Join-Path $fixture.Stage 'buyer/release-provenance.json')) -cne $originalProvenanceHash) {
         throw 'Public projection modified the internal provenance.'
     }
     Write-Output 'PASS: public projection preserves buyer payload bytes and excludes private lineage from published metadata.'
@@ -432,6 +463,34 @@ try {
         throw 'Buyer publisher did not reject a non-monotonic version before mutation.'
     }
     Write-Output 'PASS: non-monotonic version rejected before public mutation.'
+
+    foreach ($leak in @('msi-boundary','zip-utf16','sidecar-pem')) {
+        $leaky = New-Fixture (Join-Path $testRoot "leak-$leak") -Leak $leak
+        $leakyIndex = Get-Content -LiteralPath $leaky.IndexPath -Raw | ConvertFrom-Json
+        $leaky | Add-Member -NotePropertyName IndexTag -NotePropertyValue $leakyIndex.archive_release_tag -Force
+        $leaky.Stage = Join-Path $testRoot "leak-stage-$leak"
+        New-Item -ItemType Directory -Path $leaky.Stage | Out-Null
+        Set-Mock $leaky 'valid'
+        $rejected = $false
+        try { Invoke-Publisher $leaky Prepare -FixtureMode | Out-Null }
+        catch {
+            if ($_.Exception.Message -cne 'Buyer disclosure screen detected a prohibited private marker.') { throw }
+            $rejected = $true
+        }
+        if (-not $rejected -or $global:BuyerPublisherMockState.Mutations -ne 0) {
+            throw 'Signed contaminated fixture did not fail before public mutation.'
+        }
+        $rejected = $false
+        try { Invoke-Publisher $leaky Publish -FixtureMode | Out-Null }
+        catch {
+            if ($_.Exception.Message -cne 'Buyer disclosure screen detected a prohibited private marker.') { throw }
+            $rejected = $true
+        }
+        if (-not $rejected -or $global:BuyerPublisherMockState.Mutations -ne 0) {
+            throw 'Contaminated staged fixture reached publication.'
+        }
+    }
+    Write-Output 'PASS: signed MSI boundary, decompressed UTF-16 executable, and sidecar private-key marker rejected before publication.'
 
     $badFixture = New-Fixture (Join-Path $testRoot 'tampered')
     $badIndex = [IO.File]::ReadAllBytes($badFixture.IndexPath)
