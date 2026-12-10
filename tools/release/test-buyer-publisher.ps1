@@ -181,18 +181,6 @@ function New-Fixture([string]$Root, [ValidateSet('none','msi-boundary','zip-utf1
     }
 }
 
-function Get-Response([int]$Status, [object]$Value, [hashtable]$Headers = @{}) {
-    $content = if ($null -eq $Value) { '' }
-        elseif ($Value -is [string]) { $Value }
-        elseif ($Value -is [array]) { ConvertTo-Json -InputObject $Value -Depth 20 -Compress }
-        else { ConvertTo-Json -InputObject $Value -Depth 20 -Compress }
-    return [pscustomobject]@{
-        StatusCode = $Status
-        Content = [string]$content
-        Headers = $Headers
-    }
-}
-
 function Set-Mock([object]$Fixture, [string]$Scenario) {
     $assetBytes = @{}
     $files = @{
@@ -215,16 +203,29 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
         Fixture = $Fixture; Scenario = $Scenario; Files = $files; Assets = @($assets)
         Calls = [Collections.Generic.List[object]]::new(); RequestedPrivateAssetIds = [Collections.Generic.List[int]]::new()
         PublicRelease = $null; Mutations = 0; Uploads = 0; FailureInjected = $false; PublicBytes = @{}
+        MockErrorType = ''
     }
     $mock = {
         [CmdletBinding()]
         param([string]$Method,[string]$Uri,[hashtable]$Headers,[string]$Body,[string]$ContentType,
             [string]$InFile,[string]$OutFile,[int]$TimeoutSec,[int]$MaximumRedirection,[switch]$SkipHttpErrorCheck)
+        function Get-Response([int]$Status, [object]$Value, [hashtable]$Headers = @{}) {
+            $content = if ($null -eq $Value) { '' }
+                elseif ($Value -is [string]) { $Value }
+                elseif ($Value -is [array]) { ConvertTo-Json -InputObject $Value -Depth 20 -Compress }
+                else { ConvertTo-Json -InputObject $Value -Depth 20 -Compress }
+            return [pscustomobject]@{
+                StatusCode = $Status
+                Content = [string]$content
+                Headers = $Headers
+            }
+        }
         $uriValue = [uri]$Uri
         $path = $uriValue.AbsolutePath
         $auth = if ($Headers) { [string]$Headers.Authorization } else { '' }
         $global:BuyerPublisherMockState.Calls.Add([pscustomobject]@{ Method = $Method; Host = $uriValue.Host; Path = $path; Authorization = $auth; Body = $Body })
 
+        try {
         if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat-toolkit') {
             return (Get-Response 200 ([pscustomobject]@{ full_name='Snidget-lab/heat-toolkit'; private=$true; archived=$false; default_branch='main' }))
         }
@@ -312,7 +313,13 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
             $global:BuyerPublisherMockState.Mutations++
             return (Get-Response 200 $global:BuyerPublisherMockState.PublicRelease)
         }
-        throw "Unexpected mocked publisher request: $Method $($uriValue.Host)$path"
+        throw 'Unexpected mocked publisher request.'
+        } catch {
+            $global:BuyerPublisherMockState.MockErrorType = $_.Exception.GetType().Name
+            # Only an exception type and the count of synthetic calls are
+            # printed by the harness. Never print request or response data.
+            throw
+        }
     }.GetNewClosure()
     Set-Item -Path 'Function:\global:Invoke-WebRequest' -Value $mock -Force
 }
@@ -331,6 +338,12 @@ function Invoke-Publisher([object]$Fixture, [string]$Mode, [switch]$FixtureMode)
     $previousGithubActions = [Environment]::GetEnvironmentVariable('GITHUB_ACTIONS', 'Process')
     if ($FixtureMode) { $env:GITHUB_ACTIONS = 'true' }
     try { & $publisher @arguments }
+    catch {
+        if ($FixtureMode -and $global:BuyerPublisherMockState.MockErrorType) {
+            Write-Host "Mock transport exception type: $($global:BuyerPublisherMockState.MockErrorType); call count: $($global:BuyerPublisherMockState.Calls.Count)"
+        }
+        throw
+    }
     finally {
         if ($null -eq $previousGithubActions) { Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue }
         else { $env:GITHUB_ACTIONS = $previousGithubActions }
