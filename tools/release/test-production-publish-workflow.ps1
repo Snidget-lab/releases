@@ -42,7 +42,7 @@ $prepareStep = [regex]::Match($workflow, '(?ms)^      - name: Download and valid
 $publishStep = [regex]::Match($workflow, '(?ms)^      - name: Publish only buyer allowlisted assets and read back the release\r?\n(?<body>.*?)(?=^      - name:|\z)')
 $sourceReadToken = [regex]::Match($workflow, '(?ms)^      - name: Create a fresh source-read-only App token for final admission\r?\n(?<body>.*?)(?=^      - name:|\z)')
 $sourceRevalidation = [regex]::Match($workflow, '(?ms)^      - name: Revalidate exact source main, independent PR approval and candidate artifact before publication\r?\n(?<body>.*?)(?=^      - name:|\z)')
-if (-not $readToken.Success -or $readToken.Groups['body'].Value -notmatch 'repositories: private-releases' -or
+if (-not $readToken.Success -or $readToken.Groups['body'].Value -notmatch 'repositories: heat-toolkit' -or
     $readToken.Groups['body'].Value -notmatch 'permission-contents: read' -or
     $readToken.Groups['body'].Value -match 'permission-contents: write' -or
     -not $writeToken.Success -or $writeToken.Groups['body'].Value -notmatch 'repositories: \$\{\{ vars\.HEAT3_BUYER_FEED_REPOSITORY \}\}' -or

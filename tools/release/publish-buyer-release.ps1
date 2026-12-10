@@ -25,7 +25,7 @@ if ($BuyerRepository -cnotmatch '^Snidget-lab/[A-Za-z0-9._-]{1,100}$' -or
     $BuyerReleaseUrl -cne "https://github.com/$BuyerRepository/releases/") {
     throw 'Buyer publication destination must be a separately configured buyer-only repository and canonical release URL.'
 }
-$script:ArchiveRepository = 'Snidget-lab/private-releases'
+$script:ArchiveRepository = 'Snidget-lab/heat-toolkit'
 $script:PublicRepository = $BuyerRepository
 $script:BuyerReleaseUrl = $BuyerReleaseUrl
 $script:AllowedUrlRules = "github.com|/$BuyerRepository/releases/"
@@ -444,7 +444,7 @@ function Prepare-PrivateArchive([string]$StageRoot) {
         throw 'A private-repository contents:read token is required for archive retrieval.'
     }
     $root = Assert-ApiRoot
-    $repo = (Invoke-GitHubJson GET 'repos/Snidget-lab/private-releases' $null $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN @(200)).Data
+    $repo = (Invoke-GitHubJson GET "repos/$($script:ArchiveRepository)" $null $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN @(200)).Data
     if ($repo.full_name -cne $script:ArchiveRepository -or $repo.private -ne $true -or
         $repo.archived -eq $true -or $repo.default_branch -cne 'main') {
         throw 'Private archive repository does not meet its private staging repository contract.'
@@ -452,8 +452,8 @@ function Prepare-PrivateArchive([string]$StageRoot) {
     $release = (Invoke-GitHubJson GET "repos/$($script:ArchiveRepository)/releases/$PrivateArchiveReleaseId" $null `
         $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN @(200)).Data
     if ([string]$release.id -cne $PrivateArchiveReleaseId -or $release.tag_name -notmatch '^heat3-[0-9a-f]{32}-v' -or
-        $release.target_commitish -cne 'main' -or $release.draft -ne $true -or $release.prerelease -ne $true) {
-        throw 'Private archive release is not the expected unpublished main-targeted draft.'
+        [string]$release.target_commitish -cnotmatch '^[0-9a-f]{40}$' -or $release.draft -ne $true -or $release.prerelease -ne $true) {
+        throw 'Private archive release is not the expected unpublished exact-source-targeted draft.'
     }
     $assetRecords = @($release.assets)
     $indexAsset = @($assetRecords | Where-Object name -CEQ 'archive-index.json')
@@ -484,7 +484,9 @@ function Prepare-PrivateArchive([string]$StageRoot) {
     catch { throw 'Private archive index is not valid JSON.' }
     $bundles = Assert-CanonicalIndex $index
     Verify-IndexSignature $indexPath (Join-Path $archivePath 'archive-index.sig.json') $index
-    if ($release.tag_name -cne $index.archive_release_tag) { throw 'Private release ID does not match the signed archive release tag.' }
+    if ($release.tag_name -cne $index.archive_release_tag -or $release.target_commitish -cne $index.source_commit) {
+        throw 'Private release ID, tag or exact target does not match the signed archive index.'
+    }
     [void](Assert-ArchiveAssetMetadata $assetRecords $index $bundles $indexPath (Join-Path $archivePath 'archive-index.sig.json'))
     $buyerAsset = @($assetRecords | Where-Object name -CEQ $bundles.Buyer.name)
     if ($buyerAsset.Count -ne 1) { throw 'Signed buyer bundle is missing from the private release.' }
@@ -508,7 +510,7 @@ function Assert-PrivateArchiveInventory([object]$Index, [object]$Bundles, [strin
     $release = (Invoke-GitHubJson GET "repos/$($script:ArchiveRepository)/releases/$PrivateArchiveReleaseId" $null $env:HEAT3_PRIVATE_ARCHIVE_READ_TOKEN @(200)).Data
     if ([string]$release.id -cne $PrivateArchiveReleaseId -or
         $release.tag_name -cne $Index.archive_release_tag -or
-        $release.target_commitish -cne 'main' -or $release.draft -ne $true -or $release.prerelease -ne $true) {
+        $release.target_commitish -cne $Index.source_commit -or $release.draft -ne $true -or $release.prerelease -ne $true) {
         throw 'Private archive release identity or unpublished state changed before buyer publication.'
     }
     $remoteAssets = @($release.assets)

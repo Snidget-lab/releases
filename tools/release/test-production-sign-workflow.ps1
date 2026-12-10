@@ -82,7 +82,7 @@ if (-not $indexSigner.Success -or
 
 $archiveToken = [regex]::Match($job, '(?ms)^      - name: Create a private-archive-only App write token\r?\n(?<body>.*?)(?=^      - name:|\z)')
 if (-not $archiveToken.Success -or
-    $archiveToken.Groups['body'].Value -notmatch 'repositories: private-releases' -or
+    $archiveToken.Groups['body'].Value -notmatch 'repositories: heat-toolkit' -or
     $archiveToken.Groups['body'].Value -notmatch 'permission-contents: write' -or
     $archiveToken.Groups['body'].Value -match 'permission-actions:') {
     throw 'The private archive token must be repository-scoped and limited to contents:write.'

@@ -174,6 +174,7 @@ function Set-ArchiveApiMock([string]$Mode, [string]$ArchiveDirectory) {
     $global:ArchiveMockState = [pscustomobject]@{
         Mode = $Mode
         ArchiveDirectory = $ArchiveDirectory
+        SourceSha = [string]((Get-Content -LiteralPath (Join-Path $ArchiveDirectory 'archive-index.json') -Raw | ConvertFrom-Json).source_commit)
         RepositoryReads = 0
         BranchReads = 0
         Uploads = 0
@@ -209,28 +210,34 @@ $archiveHttpMock = {
     $path = $uriValue.AbsolutePath
     $global:ArchiveMockState.Calls.Add([pscustomobject]@{ Method = $Method; Path = $path })
 
-    if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases') {
+    if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat-toolkit') {
         $global:ArchiveMockState.RepositoryReads++
         $private = $true
         $defaultBranch = 'main'
         if ($global:ArchiveMockState.RepositoryReads -ge 2 -and $global:ArchiveMockState.Mode -ceq 'repo-public-after-upload') { $private = $false }
         if ($global:ArchiveMockState.RepositoryReads -ge 2 -and $global:ArchiveMockState.Mode -ceq 'repo-branch-changed-after-upload') { $defaultBranch = 'release' }
         return (& $global:ArchiveMockResponseBuilder 200 ([pscustomobject]@{
-            full_name = 'Snidget-lab/private-releases'
+            full_name = 'Snidget-lab/heat-toolkit'
             private = $private
             archived = $false
             default_branch = $defaultBranch
         }))
     }
-    if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases/branches/main') {
+    if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat-toolkit/branches/main') {
         $global:ArchiveMockState.BranchReads++
         $protected = $false
         if ($global:ArchiveMockState.Mode -ceq 'branch-protected') { $protected = $true }
         if ($global:ArchiveMockState.Mode -ceq 'branch-unprotected-after-upload' -and $global:ArchiveMockState.BranchReads -eq 1) { $protected = $true }
         if ($global:ArchiveMockState.BranchReads -ge 2 -and $global:ArchiveMockState.Mode -ceq 'branch-unprotected-after-upload') { $protected = $false }
+        $head = $global:ArchiveMockState.SourceSha
+        if ($global:ArchiveMockState.Mode -ceq 'source-main-moved' -or
+            ($global:ArchiveMockState.Mode -ceq 'source-main-moved-after-upload' -and $global:ArchiveMockState.BranchReads -ge 2)) {
+            $head = 'f' * 40
+        }
         return (& $global:ArchiveMockResponseBuilder 200 ([pscustomobject]@{
             name = 'main'
             protected = $protected
+            commit = [pscustomobject]@{ sha = $head }
         }))
     }
     if ($Method -ceq 'GET' -and $path -match '/releases/tags/') {
@@ -239,17 +246,17 @@ $archiveHttpMock = {
     if ($Method -ceq 'GET' -and $path -match '/git/ref/tags/') {
         return (& $global:ArchiveMockResponseBuilder 404 ([pscustomobject]@{ message = 'Not Found' }))
     }
-    if ($Method -ceq 'POST' -and $path -ceq '/repos/Snidget-lab/private-releases/releases') {
+    if ($Method -ceq 'POST' -and $path -ceq '/repos/Snidget-lab/heat-toolkit/releases') {
         $requestBody = $Body | ConvertFrom-Json
         $target = [string]$requestBody.target_commitish
-        if ($global:ArchiveMockState.Mode -ceq 'create-target-mismatch') { $target = 'release' }
+        if ($global:ArchiveMockState.Mode -ceq 'create-target-mismatch') { $target = 'f' * 40 }
         $global:ArchiveMockState.CreatedRelease = [pscustomobject]@{
             id = 9001
             tag_name = [string]$requestBody.tag_name
             target_commitish = $target
             draft = [bool]$requestBody.draft
             prerelease = [bool]$requestBody.prerelease
-            upload_url = 'https://uploads.github.com/repos/Snidget-lab/private-releases/releases/9001/assets{?name,label}'
+            upload_url = 'https://uploads.github.com/repos/Snidget-lab/heat-toolkit/releases/9001/assets{?name,label}'
             assets = @()
         }
         return (& $global:ArchiveMockResponseBuilder 201 $global:ArchiveMockState.CreatedRelease)
@@ -260,11 +267,11 @@ $archiveHttpMock = {
         $global:ArchiveMockState.Uploads++
         return (& $global:ArchiveMockResponseBuilder 201 ([pscustomobject]@{ state = 'uploaded' }))
     }
-    if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases/releases/9001') {
+    if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat-toolkit/releases/9001') {
         $release = $global:ArchiveMockState.CreatedRelease
         if (-not $release) { throw 'Mock release read-back occurred before release creation.' }
         $target = [string]$release.target_commitish
-        if ($global:ArchiveMockState.Mode -ceq 'final-target-mismatch') { $target = 'release' }
+        if ($global:ArchiveMockState.Mode -ceq 'final-target-mismatch') { $target = 'f' * 40 }
         $assets = @(
             Get-ChildItem -LiteralPath $global:ArchiveMockState.ArchiveDirectory -File | ForEach-Object {
                 $digest = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -404,7 +411,15 @@ try {
         throw 'Private archive uploader did not re-read destination and default branch state after uploading every expected asset.'
     }
     Write-Output 'ACCEPTED mocked private draft upload with post-upload repository and release read-back'
-    Test-ArchiveUploadRejected 'new draft targets a different branch' 'create-target-mismatch' $output
+    if ($global:ArchiveMockState.CreatedRelease.target_commitish -cne $sourceSha) {
+        throw 'Private archive draft did not target the exact source SHA.'
+    }
+    Test-ArchiveUploadRejected 'source main moved before archive upload' 'source-main-moved' $output
+    if ($global:ArchiveMockState.Uploads -ne 0 -or $global:ArchiveMockState.CreatedRelease) {
+        throw 'Archive uploader mutated source repository after source main drift.'
+    }
+    Test-ArchiveUploadRejected 'source main moved during archive upload' 'source-main-moved-after-upload' $output
+    Test-ArchiveUploadRejected 'new draft targets a different commit' 'create-target-mismatch' $output
     Test-ArchiveUploadRejected 'release target changes after upload' 'final-target-mismatch' $output
     Test-ArchiveUploadAccepted 'archive main is unprotected' 'branch-unprotected' $output
     Test-ArchiveUploadAccepted 'archive main remains unprotected after upload' 'branch-unprotected-after-upload' $output

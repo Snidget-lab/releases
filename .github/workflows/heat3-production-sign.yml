@@ -345,7 +345,7 @@ jobs:
         run: |
           & .\tools\release\publish-private-archive.ps1 `
             -ArchiveDirectory $env:ARCHIVE_DIR `
-            -Repository 'Snidget-lab/private-releases' `
+            -Repository 'Snidget-lab/heat-toolkit' `
             -LicenseKeyringFingerprint $env:LICENSE_KEYRING_FINGERPRINT `
             -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
             -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
@@ -362,7 +362,7 @@ jobs:
           client-id: ${{ vars.HEAT3_PRIVATE_ARCHIVE_APP_CLIENT_ID }}
           private-key: ${{ secrets.HEAT3_PRIVATE_ARCHIVE_APP_PRIVATE_KEY }}
           owner: Snidget-lab
-          repositories: private-releases
+          repositories: heat-toolkit
           permission-contents: write
 
       - name: Upload and verify the unpublished private archive
@@ -382,7 +382,7 @@ jobs:
         run: |
           & .\tools\release\publish-private-archive.ps1 `
             -ArchiveDirectory $env:ARCHIVE_DIR `
-            -Repository 'Snidget-lab/private-releases' `
+            -Repository 'Snidget-lab/heat-toolkit' `
             -LicenseKeyringFingerprint $env:LICENSE_KEYRING_FINGERPRINT `
             -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
             -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `

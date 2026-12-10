@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$ArchiveDirectory,
-    [string]$Repository = 'Snidget-lab/private-releases',
+    [string]$Repository = 'Snidget-lab/heat-toolkit',
     [Parameter(Mandatory = $true)][string]$LicenseKeyringFingerprint,
     [Parameter(Mandatory = $true)][string]$BuyerArtifactKeyFingerprint,
     [Parameter(Mandatory = $true)][string]$SellerArtifactKeyFingerprint,
@@ -180,7 +180,7 @@ function Assert-PrivateArchiveBundle([string]$Root, [object]$Index, [object]$Bun
 }
 
 function Assert-ArchiveInput([string]$Directory) {
-    if ($Repository -cne 'Snidget-lab/private-releases') { throw 'Private archive writes are limited to Snidget-lab/private-releases.' }
+    if ($Repository -cne 'Snidget-lab/heat-toolkit') { throw 'Private archive writes are limited to Snidget-lab/heat-toolkit.' }
     if ($LicenseKeyringFingerprint -cnotmatch '^sha256:[0-9a-f]{64}$' -or
         $BuyerArtifactKeyFingerprint -cnotmatch '^[0-9a-f]{64}$' -or
         $SellerArtifactKeyFingerprint -cnotmatch '^[0-9a-f]{64}$' -or
@@ -305,12 +305,13 @@ function Invoke-ArchiveApi([string]$Method, [string]$Path, [object]$Body, [int[]
 }
 
 function Assert-PrivateArchiveRepository([object]$State, [object]$BranchState) {
-    if ($State.full_name -cne 'Snidget-lab/private-releases' -or $State.private -ne $true -or
+    if ($State.full_name -cne 'Snidget-lab/heat-toolkit' -or $State.private -ne $true -or
         $State.archived -eq $true -or $State.default_branch -cne 'main') {
         throw 'Private archive destination is unavailable or does not meet its private staging repository contract.'
     }
-    if ($BranchState.name -cne 'main') {
-        throw 'Private archive default branch must remain main; native branch protection is unavailable on the current plan and is not required.'
+    if ($BranchState.name -cne 'main' -or
+        [string]$BranchState.commit.sha -cne [string]$archive.Index.source_commit) {
+        throw 'Private archive source main no longer matches the exact signed candidate; release is closed.'
     }
 }
 $repositoryState = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository" -Body $null -ExpectedStatus @(200)).Data
@@ -322,22 +323,22 @@ $lookup = Invoke-ArchiveApi -Method GET -Path "repos/$Repository/releases/tags/$
 if ($lookup.Status -eq 200) {
     $release = $lookup.Data
     if ($release.tag_name -cne $tag -or $release.draft -ne $true -or $release.prerelease -ne $true -or
-        $release.target_commitish -cne 'main') {
-        throw 'An existing private archive release is not the matching unpublished main-targeted draft.'
+        $release.target_commitish -cne $archive.Index.source_commit) {
+        throw 'An existing private archive release is not the matching unpublished exact-source-targeted draft.'
     }
 } else {
     $ref = Invoke-ArchiveApi -Method GET -Path "repos/$Repository/git/ref/tags/$tagPath" -Body $null -ExpectedStatus @(200, 404)
     if ($ref.Status -eq 200) { throw 'The private archive tag exists without its resumable draft release.' }
     $body = [ordered]@{
         tag_name = $tag
-        target_commitish = 'main'
+        target_commitish = [string]$archive.Index.source_commit
         name = "HEAT3 private staging $($archive.Index.version) / $($archive.Index.source_commit.Substring(0, 12))"
         body = "Unpublished buyer and seller staging bundles. Source commit: $($archive.Index.source_commit). Run: $($archive.Index.source_run_id)."
         draft = $true
         prerelease = $true
     }
     $release = (Invoke-ArchiveApi -Method POST -Path "repos/$Repository/releases" -Body $body -ExpectedStatus @(201)).Data
-    if ($release.tag_name -cne $tag -or $release.target_commitish -cne 'main' -or
+    if ($release.tag_name -cne $tag -or $release.target_commitish -cne $archive.Index.source_commit -or
         $release.draft -ne $true -or $release.prerelease -ne $true) {
         throw 'GitHub did not create the expected private draft release.'
     }
@@ -380,7 +381,7 @@ foreach ($asset in $archive.Assets) {
 }
 
 $verified = (Invoke-ArchiveApi -Method GET -Path "repos/$Repository/releases/$($release.id)" -Body $null -ExpectedStatus @(200)).Data
-if ($verified.tag_name -cne $tag -or $verified.target_commitish -cne 'main' -or
+if ($verified.tag_name -cne $tag -or $verified.target_commitish -cne $archive.Index.source_commit -or
     $verified.draft -ne $true -or $verified.prerelease -ne $true) {
     throw 'Private archive draft changed identity or publication state during upload.'
 }

@@ -77,7 +77,7 @@ jobs:
           client-id: ${{ vars.HEAT3_PRIVATE_ARCHIVE_APP_CLIENT_ID }}
           private-key: ${{ secrets.HEAT3_PRIVATE_ARCHIVE_APP_PRIVATE_KEY }}
           owner: Snidget-lab
-          repositories: private-releases
+          repositories: heat-toolkit
           permission-contents: read
 
       - name: Download and validate only the signed buyer bundle

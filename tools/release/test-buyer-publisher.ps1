@@ -158,7 +158,7 @@ function New-Fixture([string]$Root) {
         --allowed-url-rules 'github.com|/Snidget-lab/heat3-buyer-fixture/releases/' --signing-seed-env 'HEAT3_FIXTURE_UPDATE_SEED' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not sign the synthetic private archive index.' }
     return [pscustomobject]@{
-        Stage = $stage; Archive = $archive; Buyer = $buyer; ProductId = $productId; Version = $version
+        Stage = $stage; Archive = $archive; Buyer = $buyer; ProductId = $productId; Version = $version; SourceSha = $sourceSha
         UpdateKeyring = $keyring; UpdateFingerprint = $keyringFingerprint; BundlePath = $bundlePath
         IndexPath = $indexPath; SignaturePath = $signaturePath; BundleName = $bundleName; SellerBundleBytes = $sellerBundleBytes
     }
@@ -208,14 +208,16 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
         $auth = if ($Headers) { [string]$Headers.Authorization } else { '' }
         $global:BuyerPublisherMockState.Calls.Add([pscustomobject]@{ Method = $Method; Host = $uriValue.Host; Path = $path; Authorization = $auth; Body = $Body })
 
-        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases') {
-            return (Get-Response 200 ([pscustomobject]@{ full_name='Snidget-lab/private-releases'; private=$true; archived=$false; default_branch='main' }))
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat-toolkit') {
+            return (Get-Response 200 ([pscustomobject]@{ full_name='Snidget-lab/heat-toolkit'; private=$true; archived=$false; default_branch='main' }))
         }
-        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/private-releases/releases/9001') {
-            $release = [pscustomobject]@{ id='9001'; tag_name=$global:BuyerPublisherMockState.Fixture.IndexTag; target_commitish='main'; draft=$true; prerelease=$true; assets=$global:BuyerPublisherMockState.Assets }
+        if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/heat-toolkit/releases/9001') {
+            $target = $global:BuyerPublisherMockState.Fixture.SourceSha
+            if ($global:BuyerPublisherMockState.Scenario -ceq 'wrong-private-target') { $target = 'f' * 40 }
+            $release = [pscustomobject]@{ id='9001'; tag_name=$global:BuyerPublisherMockState.Fixture.IndexTag; target_commitish=$target; draft=$true; prerelease=$true; assets=$global:BuyerPublisherMockState.Assets }
             return (Get-Response 200 $release)
         }
-        if ($Method -ceq 'GET' -and $path -match '^/repos/Snidget-lab/private-releases/releases/assets/(\d+)$') {
+        if ($Method -ceq 'GET' -and $path -match '^/repos/Snidget-lab/heat-toolkit/releases/assets/(\d+)$') {
             $id = [int]$Matches[1]
             $global:BuyerPublisherMockState.RequestedPrivateAssetIds.Add($id)
             if ($id -eq 4) { throw 'Publisher attempted to download seller bytes.' }
@@ -411,6 +413,14 @@ try {
         throw 'Exact published retry performed a public mutation.'
     }
     Write-Output 'PASS: interrupted uploads resume exactly, publish with make_latest=false, and exact retries are read-only.'
+
+    Set-Mock $fixture 'wrong-private-target'
+    $wrongTargetRejected = $false
+    try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null } catch { $wrongTargetRejected = $true }
+    if (-not $wrongTargetRejected -or $global:BuyerPublisherMockState.Mutations -ne 0) {
+        throw 'Private archive release with a different source target reached public mutation.'
+    }
+    Write-Output 'PASS: wrong private archive target rejected before publication.'
 
     Set-Mock $fixture 'higher-version'
     $monotonicRejected = $false
