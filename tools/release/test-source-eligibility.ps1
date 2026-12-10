@@ -32,6 +32,7 @@ $state = [pscustomobject]@{
     main_branch = [pscustomobject]@{ name = 'main'; commit = [pscustomobject]@{ sha = $sha }; protected = $false }
     default_branch_sha = $sha
     source_commit = [pscustomobject]@{
+        sha = $sha
         author = [pscustomobject]@{ login = 'source-author' }
         committer = [pscustomobject]@{ login = 'source-committer' }
     }
@@ -42,18 +43,22 @@ $state = [pscustomobject]@{
         url = 'https://github.com/Snidget-lab/heat3-buyer-fixture/releases/'
     }
     workflow_actor = 'workflow-actor'
+    workflow_triggering_actor = 'retry-actor'
     source_workflow_text = $sourceWorkflowText
     associated_pull_requests = @([pscustomobject]@{
         pull_request = [pscustomobject]@{
             number = 55
             state = 'closed'
+            merged = $true
+            merge_commit_sha = $sha
             merged_at = '2026-12-09T09:00:00Z'
-            base = [pscustomobject]@{ ref = 'main' }
+            base = [pscustomobject]@{ ref = 'main'; repo = [pscustomobject]@{ full_name = 'Snidget-lab/heat-toolkit' } }
             head = [pscustomobject]@{ sha = $prHead }
             user = [pscustomobject]@{ login = 'pr-author' }
             merged_by = [pscustomobject]@{ login = 'integrator' }
         }
         head_commit = [pscustomobject]@{
+            sha = $prHead
             author = [pscustomobject]@{ login = 'head-author' }
             committer = [pscustomobject]@{ login = 'head-committer' }
             commit = [pscustomobject]@{ committer = [pscustomobject]@{ date = '2026-12-09T08:00:00Z' } }
@@ -132,6 +137,18 @@ Test-Rejected 'PR not merged into main' {
     $x.associated_pull_requests[0].pull_request.state = 'open'
     $x.associated_pull_requests[0].pull_request.merged_at = $null
 }
+Test-Rejected 'associated PR merge result is not the exact source SHA' { param($x) $x.associated_pull_requests[0].pull_request.merge_commit_sha = $oldHead }
+Test-Rejected 'associated PR merge SHA missing' { param($x) $x.associated_pull_requests[0].pull_request.merge_commit_sha = $null }
+Test-Rejected 'associated PR not actually merged' { param($x) $x.associated_pull_requests[0].pull_request.merged = $false }
+Test-Rejected 'associated PR targets another repository' { param($x) $x.associated_pull_requests[0].pull_request.base.repo.full_name = 'Snidget-lab/other' }
+Test-Rejected 'source commit response belongs to another SHA' { param($x) $x.source_commit.sha = $oldHead }
+Test-Rejected 'PR head commit response belongs to another SHA' { param($x) $x.associated_pull_requests[0].head_commit.sha = $oldHead }
+Test-Rejected 'source author identity missing' { param($x) $x.source_commit.author.login = '' }
+Test-Rejected 'source committer identity missing' { param($x) $x.source_commit.committer = $null }
+Test-Rejected 'PR head author identity missing' { param($x) $x.associated_pull_requests[0].head_commit.author = $null }
+Test-Rejected 'PR head committer identity missing' { param($x) $x.associated_pull_requests[0].head_commit.committer.login = '' }
+Test-Rejected 'approval by retry triggering actor only' { param($x) $x.associated_pull_requests[0].reviews[0].user.login = 'retry-actor' }
+Test-Rejected 'missing retry triggering actor identity' { param($x) $x.workflow_triggering_actor = '' }
 Test-Rejected 'no approval' { param($x) $x.associated_pull_requests[0].reviews = @() }
 Test-Rejected 'approval by PR author only' {
     param($x) $x.associated_pull_requests[0].reviews[0].user.login = 'pr-author'
@@ -204,4 +221,4 @@ Test-Rejected 'source workflow run id is missing' { param($x) $x.workflow_runs[0
 Test-Rejected 'source workflow run attempt is missing' { param($x) $x.workflow_runs[0].run_attempt = $null }
 Test-Rejected 'source workflow run has no timezone-aware creation timestamp' { param($x) $x.workflow_runs[0].created_at = '' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 44 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 61 fail-closed cases).'

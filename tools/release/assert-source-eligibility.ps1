@@ -49,12 +49,15 @@ function Assert-BuyerFeedBinding([object]$State) {
     }
 }
 
-function Assert-IndependentMergedPullRequest([object]$State) {
-    if ([string]::IsNullOrWhiteSpace([string]$State.workflow_actor)) {
-        throw 'The workflow initiator identity is unavailable; independent source approval cannot be established.'
+function Assert-IndependentMergedPullRequest([object]$State, [string]$Sha) {
+    if ([string]::IsNullOrWhiteSpace([string]$State.workflow_actor) -or
+        [string]::IsNullOrWhiteSpace([string]$State.workflow_triggering_actor)) {
+        throw 'The original workflow initiator or current triggering actor identity is unavailable; independent source approval cannot be established.'
     }
-    if ($null -eq $State.source_commit) {
-        throw 'The exact source commit metadata is unavailable; source author exclusion cannot be established.'
+    if ($null -eq $State.source_commit -or [string]$State.source_commit.sha -cne $Sha -or
+        [string]::IsNullOrWhiteSpace([string]$State.source_commit.author.login) -or
+        [string]::IsNullOrWhiteSpace([string]$State.source_commit.committer.login)) {
+        throw 'The exact source commit or attributable author/committer identity is unavailable; source author exclusion cannot be established.'
     }
     $associations = @($State.associated_pull_requests | Where-Object { $null -ne $_ })
     if ($associations.Count -eq 0) {
@@ -65,7 +68,10 @@ function Assert-IndependentMergedPullRequest([object]$State) {
         $pull = $association.pull_request
         if ($null -eq $pull -or $pull.state -cne 'closed' -or
             [string]::IsNullOrWhiteSpace([string]$pull.merged_at) -or
-            $pull.base.ref -cne 'main') {
+            $pull.base.ref -cne 'main' -or
+            $pull.merged -ne $true -or
+            [string]$pull.merge_commit_sha -cne $Sha -or
+            [string]$pull.base.repo.full_name -cne 'Snidget-lab/heat-toolkit') {
             continue
         }
         $headSha = [string]$pull.head.sha
@@ -74,7 +80,10 @@ function Assert-IndependentMergedPullRequest([object]$State) {
         if ($headSha -cnotmatch '^[0-9a-f]{40}$' -or
             [string]::IsNullOrWhiteSpace($pullAuthor) -or
             [string]::IsNullOrWhiteSpace($mergeActor) -or
-            $null -eq $association.head_commit) {
+            $null -eq $association.head_commit -or
+            [string]$association.head_commit.sha -cne $headSha -or
+            [string]::IsNullOrWhiteSpace([string]$association.head_commit.author.login) -or
+            [string]::IsNullOrWhiteSpace([string]$association.head_commit.committer.login)) {
             throw 'Merged source PR metadata is incomplete; reviewer independence and freshness cannot be proven.'
         }
         $headCommitDate = ConvertTo-StrictTimestamp ([string]$association.head_commit.commit.committer.date) 'PR head commit committer date'
@@ -87,6 +96,7 @@ function Assert-IndependentMergedPullRequest([object]$State) {
             $pullAuthor,
             $mergeActor,
             [string]$State.workflow_actor,
+            [string]$State.workflow_triggering_actor,
             [string]$State.source_commit.author.login,
             [string]$State.source_commit.committer.login,
             [string]$association.head_commit.author.login,
@@ -174,7 +184,7 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
     }
 
     Assert-BuyerFeedBinding $State
-    $pullRequestAdmission = Assert-IndependentMergedPullRequest $State
+    $pullRequestAdmission = Assert-IndependentMergedPullRequest $State $Sha
 
     $matchingRuns = @($State.workflow_runs | Where-Object {
         $_.head_sha -ceq $Sha -and $_.head_branch -ceq 'main' -and
@@ -344,6 +354,7 @@ $state = [pscustomobject]@{
         url = $BuyerFeedUrl
     }
     workflow_actor = [string]$env:GITHUB_ACTOR
+    workflow_triggering_actor = [string]$env:GITHUB_TRIGGERING_ACTOR
     associated_pull_requests = @($pullRequestAdmissions.ToArray())
     workflow_runs = $workflowRuns
     jobs = @($jobsResponse.jobs)
