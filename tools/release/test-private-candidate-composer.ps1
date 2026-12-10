@@ -307,12 +307,21 @@ Add-Type -Path $Source -CompilerParameters $parameters
     & (Join-Path $releaseRoot 'prepare-private-archive.ps1') @archiveArguments -FixtureOnly | Out-Null
     $archiveIndexPath = Join-Path $archiveOutput 'archive-index.json'
     $archiveSignaturePath = Join-Path $archiveOutput 'archive-index.sig.json'
-    & $updateSigner sign-archive-index --index $archiveIndexPath --signature $archiveSignaturePath `
-        --product-id $productId --version '2.0.0' --repository 'Snidget-lab/releases' `
-        --keyring $credentials.HEAT3_UPDATE_PUBLIC_KEYRING --keyring-fingerprint $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT `
-        --primary-key-id $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' `
-        --signing-seed-env 'HEAT3_UPDATE_SIGNING_SEED' | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Fixture archive index signing failed.' }
+    # Composer intentionally clears signing material when it exits. Restore
+    # only this fixture's already-generated key for the distinct index signing
+    # step, then erase it again before archive verification or publication.
+    if ([Environment]::GetEnvironmentVariable('HEAT3_UPDATE_SIGNING_SEED', 'Process')) {
+        throw 'Composer did not clear the update signing seed.'
+    }
+    try {
+        Set-ProcessEnvironment 'HEAT3_UPDATE_SIGNING_SEED' $credentials.HEAT3_UPDATE_SIGNING_SEED
+        & $updateSigner sign-archive-index --index $archiveIndexPath --signature $archiveSignaturePath `
+            --product-id $productId --version '2.0.0' --repository 'Snidget-lab/releases' `
+            --keyring $credentials.HEAT3_UPDATE_PUBLIC_KEYRING --keyring-fingerprint $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT `
+            --primary-key-id $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' `
+            --signing-seed-env 'HEAT3_UPDATE_SIGNING_SEED' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Fixture archive index signing failed.' }
+    } finally { Set-ProcessEnvironment 'HEAT3_UPDATE_SIGNING_SEED' $null }
     $archiveIndex = Get-Content -LiteralPath $archiveIndexPath -Raw | ConvertFrom-Json
     $buyerBundle = @($archiveIndex.bundles | Where-Object product_profile -CEQ 'buyer')
     $sellerBundle = @($archiveIndex.bundles | Where-Object product_profile -CEQ 'seller')
