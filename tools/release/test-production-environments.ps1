@@ -133,6 +133,9 @@ Test-Rejected 'main ruleset has only obsolete stale-review field' {
 }
 Test-Rejected 'main ruleset missing required coordinator CI' { param($x) $x.rulesets[0].rules = @($x.rulesets[0].rules | Where-Object type -ne 'required_status_checks') }
 Test-Rejected 'main ruleset has wrong required coordinator CI' { param($x) $x.rulesets[0].rules[3].parameters.required_status_checks[0].context = 'Other workflow' }
+Test-Rejected 'main ruleset accepts matching CI name from another integration' { param($x) $x.rulesets[0].rules[3].parameters.required_status_checks[0].integration_id = 807020 }
+Test-Rejected 'main ruleset allows any source for the required CI' { param($x) $x.rulesets[0].rules[3].parameters.required_status_checks[0].integration_id = -1 }
+Test-Rejected 'main ruleset omits the required CI integration' { param($x) $x.rulesets[0].rules[3].parameters.required_status_checks[0].PSObject.Properties.Remove('integration_id') }
 Test-Rejected 'main ruleset allows stale required CI' { param($x) $x.rulesets[0].rules[3].parameters.strict_required_status_checks_policy = $false }
 Test-Rejected 'product tag ruleset inactive' { param($x) $x.rulesets[1].enforcement = 'disabled' }
 Test-Rejected 'product tag ruleset missing deletion protection' { param($x) $x.rulesets[1].rules = @($x.rulesets[1].rules | Where-Object type -ne 'deletion') }
@@ -159,6 +162,8 @@ Test-Rejected 'self-review is allowed' { param($x) $x.environments.'production-s
 Test-Rejected 'administrator bypass is enabled' { param($x) $x.environments.'production-publish'.can_admins_bypass = $true }
 Test-Rejected 'production-sign branch policy is unrestricted' { param($x) $x.environments.'production-sign'.deployment_branch_policy.custom_branch_policies = $false }
 Test-Rejected 'production-publish allows a non-main branch' { param($x) $x.environment_branch_policies.'production-publish'[0].name = 'release' }
+Test-Rejected 'source-read allows administrator bypass' { param($x) $x.environments.'source-read'.can_admins_bypass = $true }
+Test-Rejected 'source-read administrator bypass configuration missing' { param($x) $x.environments.'source-read'.PSObject.Properties.Remove('can_admins_bypass') }
 Test-Rejected 'source-read allows a non-main branch' { param($x) $x.environment_branch_policies.'source-read'[0].name = 'develop' }
 Test-Rejected 'buyer feed is not configured' { param($x) $x.buyer_feed = $null }
 Test-Rejected 'buyer feed is the coordinator' {
@@ -178,4 +183,4 @@ Test-Rejected 'buyer feed URL does not match repository' { param($x) $x.buyer_fe
 Test-Rejected 'buyer feed tree is truncated' { param($x) $x.buyer_feed.tree.truncated = $true }
 
 Remove-Item -LiteralPath $temp -Recurse -Force
-Write-Output 'Production environment fixture tests: PASS (1 eligible, 31 fail-closed cases).'
+Write-Output 'Production environment fixture tests: PASS (1 eligible, 36 fail-closed cases).'

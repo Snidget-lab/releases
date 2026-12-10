@@ -3,6 +3,7 @@ param([string]$FixturePath)
 $ErrorActionPreference = 'Stop'
 $repository = 'Snidget-lab/releases'
 $requiredCoordinatorCheck = 'Test coordinator release tooling on Windows'
+$requiredCoordinatorIntegrationId = 15368 # GitHub Actions, verified from the canonical check run
 
 function Assert-BuyerFeedConfiguration([object]$State) {
     if ($null -eq $State.buyer_feed) {
@@ -79,9 +80,15 @@ function Assert-ReleaseConfiguration([object]$State) {
     }
     $statusRules = @($mainRules | Where-Object { $_.type -ceq 'required_status_checks' })
     if ($statusRules.Count -ne 1 -or
-        $statusRules[0].parameters.strict_required_status_checks_policy -ne $true -or
-        @($statusRules[0].parameters.required_status_checks | Where-Object { $_.context -ceq $requiredCoordinatorCheck }).Count -ne 1) {
-        throw "Coordinator main ruleset must require the exact status check '$requiredCoordinatorCheck' with strict up-to-date enforcement."
+        $statusRules[0].parameters.strict_required_status_checks_policy -ne $true) {
+        throw 'Coordinator main ruleset must require strict up-to-date status checks.'
+    }
+    $canonicalChecks = @($statusRules[0].parameters.required_status_checks | Where-Object {
+        $_.context -ceq $requiredCoordinatorCheck
+    })
+    if ($canonicalChecks.Count -ne 1 -or
+        $canonicalChecks[0].integration_id -ne $requiredCoordinatorIntegrationId) {
+        throw "Coordinator main ruleset must require the exact status check '$requiredCoordinatorCheck' from GitHub Actions (integration ID $requiredCoordinatorIntegrationId)."
     }
     $tagPatterns = @($tagRuleset[0].conditions.ref_name.include)
     if (@($tagPatterns | Where-Object { $_ -cin @('refs/tags/heat3-v*', 'refs/tags/*-v*') }).Count -lt 1) {
@@ -131,9 +138,10 @@ function Assert-ReleaseConfiguration([object]$State) {
 
     $sourceRead = $State.environments.'source-read'
     if ($null -eq $sourceRead -or
+        $sourceRead.can_admins_bypass -ne $false -or
         $sourceRead.deployment_branch_policy.protected_branches -ne $false -or
         $sourceRead.deployment_branch_policy.custom_branch_policies -ne $true) {
-        throw 'The source-read environment must restrict its read-only App token to main.'
+        throw 'The source-read environment must restrict its read-only App token to main and disable administrator bypass.'
     }
     $sourcePolicies = @($State.environment_branch_policies.'source-read')
     if ($sourcePolicies.Count -ne 1 -or $sourcePolicies[0].type -cne 'branch' -or $sourcePolicies[0].name -cne 'main') {
