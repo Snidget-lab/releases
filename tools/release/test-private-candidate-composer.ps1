@@ -240,6 +240,18 @@ Add-Type -Path $Source -CompilerParameters $parameters
         UpdateManifestSignerPath = $updateSigner
         CandidateValidatorPath = $candidateValidator
     }
+    # The composer must reject before any credential access, candidate
+    # validation or output mutation, including a nonfixture claim for the
+    # reserved ID. Use the same argument contract and expect the exact guard.
+    $modeRejected = $false
+    try { & $composer @commonArguments | Out-Null }
+    catch {
+        if ($_.Exception.Message -cne 'Reserved fixture Product ID requires fixture-only mode, and vice versa.') { throw }
+        $modeRejected = $true
+    }
+    if (-not $modeRejected -or (Test-Path -LiteralPath $commonArguments.OutputDirectory)) {
+        throw 'Composer did not reject reserved ID before composition.'
+    }
     $fixtureArguments = $commonArguments.Clone()
     $fixtureArguments.FixtureOnly = $true
     & $composer @fixtureArguments | Out-Null

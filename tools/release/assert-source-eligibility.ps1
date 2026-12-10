@@ -140,29 +140,51 @@ function Assert-IndependentMergedPullRequest([object]$State, [string]$Sha) {
     throw 'The exact source commit has no merged-main PR with a fresh, non-dismissed approval from an independent identity.'
 }
 
-function Assert-SourceSigningJobsDisabled([object]$State) {
+function Assert-SecretFreeSourceWorkflow([object]$State) {
     $workflowText = [string]$State.source_workflow_text
-    if ([string]::IsNullOrWhiteSpace($workflowText) -or $workflowText -notmatch '(?m)^jobs:\s*$') {
-        throw 'Exact source workflow definition is missing; source signing and publishing cannot be verified.'
+    # This is the reviewed canonical source workflow contract, not a general
+    # YAML security parser. Private worker trust qualification also requires
+    # an independently pinned exact source workflow and executable toolchain.
+    if ([string]::IsNullOrWhiteSpace($workflowText) -or
+        [regex]::Matches($workflowText, '(?m)^jobs:\r?$').Count -ne 1 -or
+        $workflowText -notmatch '(?m)^permissions:\r?\n  contents: read\r?$') {
+        throw 'Exact source workflow is missing or does not declare read-only permissions.'
+    }
+    $jobText = $workflowText.Substring($workflowText.IndexOf("jobs:", [StringComparison]::Ordinal))
+    if ($workflowText -match '(?im)^\s*(release-sign|publish-buyer-release|tags|environment):' -or
+        $workflowText -match '(?i)\$\{\{\s*secrets\s*(?:\.|\[)' -or
+        $workflowText -match '(?im)^\s*[a-z-]+:\s*write(?:-all)?\s*$' -or
+        $workflowText -match '(?i)actions/create-github-app-token@|tools/release/reference-workflows/') {
+        throw 'Source workflow contains retired release authority.'
     }
     foreach ($name in @('release-sign', 'publish-buyer-release')) {
-        $escapedName = [regex]::Escape($name)
-        $headerPattern = "(?m)^  ${escapedName}:\s*$"
-        if ([regex]::Matches($workflowText, $headerPattern).Count -ne 1) {
-            throw "Source workflow must define exactly one '$name' job."
+        if (@($State.jobs | Where-Object { $_.name -ceq $name }).Count -ne 0) {
+            throw 'Retired source release job is present in run evidence.'
         }
-        $blockPattern = "(?ms)^  ${escapedName}:\s*\r?\n(?<body>.*?)(?=^  [A-Za-z0-9_-]+:\s*$|\z)"
-        $match = [regex]::Match($workflowText, $blockPattern)
-        if (-not $match.Success) { throw "Source workflow job '$name' could not be inspected." }
-        $block = $match.Groups['body'].Value
-        $conditionPattern = "(?m)^\s+if:\s*\$\{\{\s*github\.repository\s*==\s*'Snidget-lab/releases'\s*&&\s*github\.event_name\s*==\s*'push'\s*&&\s*startsWith\(github\.ref,\s*'refs/tags/v'\)\s*\}\}\s*$"
-        if ([regex]::Matches($block, $conditionPattern).Count -ne 1 -or $block -match '(?m)^\s+environment:') {
-            throw "Source workflow job '$name' is not permanently unreachable in heat-toolkit or references a source-side environment."
+    }
+    foreach ($name in $requiredJobs) {
+        $header = "(?m)^  $([regex]::Escape($name)):\r?$"
+        if ([regex]::Matches($jobText, $header).Count -ne 1) {
+            throw 'Required source job definition is missing or ambiguous.'
         }
-        $reported = @($State.jobs | Where-Object { $_.name -ceq $name })
-        if ($reported.Count -gt 1 -or ($reported.Count -eq 1 -and ($reported[0].status -cne 'completed' -or $reported[0].conclusion -cne 'skipped'))) {
-            throw "Source workflow job '$name' was reported as executed instead of skipped."
+    }
+    $match = [regex]::Match($jobText, '(?ms)^  release-candidate-build:\r?\n(?<body>.*?)(?=^  [A-Za-z0-9_-]+:\r?$|\z)')
+    if (-not $match.Success) { throw 'Source candidate builder could not be inspected.' }
+    $body = $match.Groups['body'].Value
+    $condition = "    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HEAT3_PRIVATE_CANDIDATE_BUILD_ENABLED == 'true'"
+    $needs = '    needs: [rust-msrv, rust-client, release-secret-scan, license-admin, offline-license-vault, hostile-input-fuzz]'
+    foreach ($line in @($condition, $needs, '      contents: read', '          persist-credentials: false',
+        '          retention-days: 7', '          if-no-files-found: error')) {
+        if ([regex]::Matches($body, "(?m)^$([regex]::Escape($line))\r?$").Count -ne 1) {
+            throw 'Source candidate builder does not match the reviewed secret-free build gate.'
         }
+    }
+    $artifact = 'name: heat3-private-source-candidate-${{ github.sha }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}'
+    if ($body -notmatch 'prepare-private-build-candidate\.ps1' -or
+        $body -notmatch [regex]::Escape($artifact) -or
+        $body -notmatch 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02' -or
+        $body -match 'HEAT3_(?:ARTIFACT_SIGNING_SEED|UPDATE_SIGNING_SEED|CODESIGN_CERT_BASE64|CODESIGN_CERT_PASSWORD|PRIVATE_ARCHIVE_TOKEN|RELEASE_PUBLISH_TOKEN|RELEASE_APP_PRIVATE_KEY)|HEAT_LICENSE_MANAGER_(?:ARTIFACT_SIGNING_SEED|CODESIGN_CERT_BASE64|CODESIGN_CERT_PASSWORD)') {
+        throw 'Source candidate builder does not bind the unsigned artifact to the exact run or contains signing inputs.'
     }
 }
 
@@ -206,7 +228,7 @@ function Assert-SourceEligibility([object]$State, [string]$Sha) {
             throw "Required exact-SHA source job '$name' is missing or unsuccessful."
         }
     }
-    Assert-SourceSigningJobsDisabled -State $State
+    Assert-SecretFreeSourceWorkflow -State $State
 
     if ([string]$run.id -cnotmatch '^[1-9][0-9]{0,18}\z' -or
         [string]$run.run_attempt -cnotmatch '^[1-9][0-9]{0,5}\z') {

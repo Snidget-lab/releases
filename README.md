@@ -12,4 +12,4 @@ The approved buyer update destination is `https://github.com/Snidget-lab/release
 
 The active authorization workflow accepts only an opaque random request ID and the purpose (sign or publish). It performs no signing or publication. The previous private-input workflows are non-executable reference files under `tools/release/reference-workflows/`; do not dispatch or copy them into the active workflow directory. The private executor must independently verify authorization and all source, archive and trust checks before any release.
 
-See [the production release route](docs/production-release-route.md) for historical implementation evidence and current migration HOLD.
+See [the current release route](docs/production-release-route.md) for the approved target contract and migration HOLD. Historical routes are retired, not operating instructions.

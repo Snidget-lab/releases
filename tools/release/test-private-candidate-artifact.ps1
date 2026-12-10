@@ -97,7 +97,31 @@ try {
         $valid.SellerVersion -cne '0.1.0' -or $valid.CandidateIndexSha256 -cne $expectedIndexSha) {
         throw 'Candidate verifier did not return the exact verified Product ID, versions, and index digest.'
     }
-    Write-Output 'ACCEPTED one exact source-bound buyer/seller candidate without executing binaries'
+    # Even a correctly indexed synthetic package with fixture_only=false
+    # must not admit the reserved ID in production mode. Conversely fixture
+    # mode must not be used for a nonreserved ID.
+    $reservedRoot = Copy-Fixture 'reserved-id'
+    $reservedIndexPath = Join-Path $reservedRoot 'candidate-index.json'
+    $reservedIndex = Get-Content -LiteralPath $reservedIndexPath -Raw | ConvertFrom-Json
+    $reservedIndex.product_id = '00000000000000000000000000000001'
+    [IO.File]::WriteAllText($reservedIndexPath, ($reservedIndex | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    foreach ($case in @(
+        @{ Root = $reservedRoot; Id = $reservedIndex.product_id; Fixture = $false },
+        @{ Root = $fixtureRoot; Id = $productId; Fixture = $true }
+    )) {
+        $rejected = $false
+        try {
+            & $guard -CandidateDirectory $case.Root -SourceSha $sha -SourceRunId $runId -SourceRunAttempt $runAttempt -ArtifactId $artifactId -ExpectedProductId $case.Id -AllowFixtureOnly:$case.Fixture | Out-Null
+        } catch {
+            if ($_.Exception.Message -cne 'Reserved fixture Product ID requires fixture-only mode, and vice versa.') { throw }
+            $rejected = $true
+        }
+        if (-not $rejected) { throw 'Candidate validator accepted an invalid fixture identity.' }
+    }
+    $reservedIndex.fixture_only = $true
+    [IO.File]::WriteAllText($reservedIndexPath, ($reservedIndex | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    & $guard -CandidateDirectory $reservedRoot -SourceSha $sha -SourceRunId $runId -SourceRunAttempt $runAttempt -ArtifactId $artifactId -ExpectedProductId $reservedIndex.product_id -AllowFixtureOnly | Out-Null
+    Write-Output 'ACCEPTED exact source-bound candidate and reserved fixture only in its matching mode.'
     Test-Rejected 'wrong source SHA' { param($x) $x.source_commit = ('f' * 40) }
     Test-Rejected 'wrong source repository' { param($x) $x.source_repository = 'other/repository' }
     Test-Rejected 'wrong source ref' { param($x) $x.source_ref = 'refs/heads/feature' }
@@ -144,7 +168,7 @@ try {
     } catch { $badInputRejected = $true }
     if (-not $badInputRejected) { throw 'Expected private candidate verifier to reject a noncanonical artifact ID.' }
     Write-Output 'REJECTED as expected: noncanonical artifact ID'
-    Write-Output 'Private candidate artifact fixtures: PASS (1 valid, 24 fail-closed cases).'
+    Write-Output 'Private candidate artifact fixtures: PASS (including early reserved-ID mode checks).'
 } finally {
     if ([IO.Path]::GetFullPath($testRoot).StartsWith($tempRoot, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $testRoot)) {
         Remove-Item -LiteralPath $testRoot -Recurse -Force

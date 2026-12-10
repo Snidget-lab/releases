@@ -33,6 +33,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([bool]$FixtureOnly -ne ($ExpectedProductId -ceq '00000000000000000000000000000001')) {
+    throw 'Reserved fixture Product ID requires fixture-only mode, and vice versa.'
+}
 if ($BuyerRepository -cne 'Snidget-lab/releases' -or
     $BuyerReleaseUrl -cne 'https://github.com/Snidget-lab/releases/releases/') {
     throw 'Buyer destination must be the approved shared public release feed.'

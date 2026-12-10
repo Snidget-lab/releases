@@ -1,3 +1,5 @@
+param([string]$SourceWorkflowPath)
+
 $ErrorActionPreference = 'Stop'
 $guard = Join-Path $PSScriptRoot 'assert-source-eligibility.ps1'
 $sha = '0123456789abcdef0123456789abcdef01234567'
@@ -17,15 +19,37 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, "codex/**"]
+permissions:
+  contents: read
 jobs:
-  release-sign:
+  rust-msrv:
     runs-on: windows-latest
-    if: ${{ github.repository == 'Snidget-lab/releases' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-  publish-buyer-release:
+  rust-client:
     runs-on: windows-latest
-    needs: [release-sign]
-    if: ${{ github.repository == 'Snidget-lab/releases' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+  release-secret-scan:
+    runs-on: windows-latest
+  license-admin:
+    runs-on: windows-latest
+  offline-license-vault:
+    runs-on: windows-latest
+  hostile-input-fuzz:
+    runs-on: windows-latest
+  release-candidate-build:
+    runs-on: windows-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HEAT3_PRIVATE_CANDIDATE_BUILD_ENABLED == 'true'
+    needs: [rust-msrv, rust-client, release-secret-scan, license-admin, offline-license-vault, hostile-input-fuzz]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: .\tools\release\prepare-private-build-candidate.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: heat3-private-source-candidate-${{ github.sha }}-run-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
 '@
 $state = [pscustomobject]@{
     repository = [pscustomobject]@{ full_name = 'Snidget-lab/heat-toolkit'; private = $true; default_branch = 'main' }
@@ -121,7 +145,18 @@ $utcEligible = & $guard -SourceSha $sha -FixtureState $utcBoundary
 if ($utcEligible.ArchiveDate -cne '20261209') {
     throw 'Archive date did not preserve the timezone offset across the UTC date boundary.'
 }
-Write-Output 'ACCEPTED unprotected private main with exact SHA, merged PR, fresh independent approval, six green checks, successful candidate build, source-bound artifact and skipped source signing/publishing.'
+Write-Output 'ACCEPTED exact synthetic source eligibility with absent retired jobs and successful unsigned candidate build.'
+if ($SourceWorkflowPath) {
+    # This optional input is used only by the private CI with its own local
+    # source checkout. Never copy a private workflow or SHA to public CI.
+    $actual = Copy-State $state
+    $actual.source_workflow_text = Get-Content -LiteralPath $SourceWorkflowPath -Raw
+    $result = & $guard -SourceSha $sha -FixtureState $actual
+    if ($result.SourceSha -cne $sha -or $result.ArtifactName -cne $candidateArtifactName) {
+        throw 'Exact private workflow compatibility fixture returned an unexpected identity.'
+    }
+    Write-Output 'PASS: actual checked-out source workflow satisfies new eligibility contract with synthetic API metadata.'
+}
 
 Test-Rejected 'public source repository' { param($x) $x.repository.private = $false }
 Test-Rejected 'wrong default branch' { param($x) $x.repository.default_branch = 'release' }
@@ -202,9 +237,15 @@ Test-Rejected 'missing required hostile-input-fuzz' { param($x) $x.jobs = @($x.j
 Test-Rejected 'signer ran in source CI' { param($x) $x.jobs += [pscustomobject]@{ name = 'release-sign'; status = 'completed'; conclusion = 'success' } }
 Test-Rejected 'publisher ran in source CI' { param($x) $x.jobs += [pscustomobject]@{ name = 'publish-buyer-release'; status = 'completed'; conclusion = 'success' } }
 Test-Rejected 'source workflow evidence missing' { param($x) $x.source_workflow_text = '' }
-Test-Rejected 'source signer definition missing' { param($x) $x.source_workflow_text = $x.source_workflow_text.Replace('  release-sign:', '  release-sign-removed:') }
-Test-Rejected 'source signing jobs are not coordinator-gated' { param($x) $x.source_workflow_text = $x.source_workflow_text.Replace("github.repository == 'Snidget-lab/releases'", "github.repository == 'Snidget-lab/heat-toolkit'") }
-Test-Rejected 'source signer has a source-side production environment' { param($x) $x.source_workflow_text = $x.source_workflow_text -replace '(?m)^  release-sign:', "  release-sign:`n    environment:`n      name: production-release" }
+Test-Rejected 'retired signer definition even if skipped' { param($x) $x.source_workflow_text += "`n  release-sign:`n    if: false`n" }
+Test-Rejected 'retired publisher definition even if skipped' { param($x) $x.source_workflow_text += "`n  publish-buyer-release:`n    if: false`n" }
+Test-Rejected 'retired signer in reported jobs even if skipped' { param($x) $x.jobs += [pscustomobject]@{ name = 'release-sign'; status = 'completed'; conclusion = 'skipped' } }
+Test-Rejected 'missing required source builder definition' { param($x) $x.source_workflow_text = $x.source_workflow_text.Replace('  release-candidate-build:', '  other:') }
+Test-Rejected 'source builder no longer main-only' { param($x) $x.source_workflow_text = $x.source_workflow_text.Replace('refs/heads/main', 'refs/heads/other') }
+Test-Rejected 'source builder missing gate' { param($x) $x.source_workflow_text = $x.source_workflow_text.Replace('offline-license-vault, hostile-input-fuzz]', 'offline-license-vault]') }
+Test-Rejected 'source workflow write permission' { param($x) $x.source_workflow_text = $x.source_workflow_text.Replace('contents: read', 'contents: write') }
+Test-Rejected 'source workflow credential access' { param($x) $x.source_workflow_text += '${{ secrets.HEAT3_UPDATE_SIGNING_SEED }}' }
+Test-Rejected 'source workflow tag trigger' { param($x) $x.source_workflow_text += "`n    tags: [v*]`n" }
 Test-Rejected 'candidate artifact is missing' { param($x) $x.artifacts = @() }
 Test-Rejected 'candidate artifact is duplicated' { param($x) $x.artifacts = @($x.artifacts[0], $x.artifacts[0]) }
 Test-Rejected 'candidate artifact belongs to another run' { param($x) $x.artifacts[0].workflow_run.id = 987654322 }
@@ -231,4 +272,4 @@ Test-Rejected 'source workflow run creation timestamp has no timezone' { param($
 Test-Rejected 'PR merge timestamp has no timezone' { param($x) $x.associated_pull_requests[0].pull_request.merged_at = '2026-12-09T09:00:00' }
 Test-Rejected 'PR head timestamp has no timezone' { param($x) $x.associated_pull_requests[0].head_commit.commit.committer.date = '2026-12-09T08:00:00' }
 Test-Rejected 'abbreviated source SHA' {} '0123456789abcdef01234567'
-Write-Output 'Source eligibility fixture tests: PASS (1 eligible, 65 fail-closed cases).'
+Write-Output 'Source eligibility fixture tests: PASS (positive and negative cases; actual source workflow check only when explicitly supplied).'

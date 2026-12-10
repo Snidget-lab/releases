@@ -9,6 +9,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([bool]$AllowFixtureOnly -ne ($ExpectedProductId -ceq '00000000000000000000000000000001')) {
+    throw 'Reserved fixture Product ID requires fixture-only mode, and vice versa.'
+}
 if ($SourceSha -cnotmatch '^[0-9a-f]{40}$' -or
     $SourceRunId -cnotmatch '^[1-9][0-9]{0,18}$' -or
     $SourceRunAttempt -cnotmatch '^[1-9][0-9]{0,5}$' -or
