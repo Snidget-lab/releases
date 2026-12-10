@@ -179,6 +179,7 @@ function Set-ArchiveApiMock([string]$Mode, [string]$ArchiveDirectory) {
         BranchReads = 0
         Uploads = 0
         UploadedBytes = @{}
+        BlockedWrites = 0
         Calls = [Collections.Generic.List[object]]::new()
         CreatedRelease = $null
     }
@@ -271,6 +272,10 @@ $archiveHttpMock = {
         }
         # The remote model owns its own copy of the exact transferred bytes.
         # It never reconstructs remote evidence by reading local staging.
+        if ($global:ArchiveMockState.Mode -ceq 'try-change-verified-archive') {
+            try { [IO.File]::AppendAllText($InFile, 'synthetic concurrent write') }
+            catch [IO.IOException] { $global:ArchiveMockState.BlockedWrites++ }
+        }
         [byte[]]$bytes = [IO.File]::ReadAllBytes($InFile)
         if ($global:ArchiveMockState.Mode -ceq 'corrupt-transferred-bytes') { $bytes[0] = $bytes[0] -bxor 1 }
         $global:ArchiveMockState.UploadedBytes[$name] = $bytes
@@ -461,6 +466,16 @@ try {
         throw 'Corrupted transport fixture did not reach independent remote digest verification.'
     }
     Test-ArchiveUploadRejected 'asset upload transport fails' 'upload-transport-failure' $output
+    Test-ArchiveUploadAccepted 'all verified archive files deny concurrent writes' 'try-change-verified-archive' $output
+    if ($global:ArchiveMockState.BlockedWrites -ne 4) {
+        throw 'Verified private archive did not deny writes to every transferred asset.'
+    }
+    # The handles must not survive the operation, including failure paths.
+    foreach ($file in Get-ChildItem -LiteralPath $output -File) {
+        $exclusive = [IO.File]::Open($file.FullName, [IO.FileMode]::Open,
+            [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $exclusive.Dispose()
+    }
 
     Test-Rejected 'wrong source SHA' {} $wrongSha
     Test-Rejected 'wrong Product ID' {} $sourceSha $otherProductId

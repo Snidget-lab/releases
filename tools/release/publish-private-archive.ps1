@@ -202,6 +202,12 @@ function Assert-ArchiveInput([string]$Directory) {
     if ($indexFiles.Count -ne 1 -or $signatureFiles.Count -ne 1 -or $entries.Count -ne 4) {
         throw 'Private archive input must contain a signed index and exactly two bundles.'
     }
+    # Hold all four exact assets from the first parse through final
+    # verification and upload readback. No writable local handoff is admitted.
+    foreach ($entry in $entries) {
+        $archiveLocks.Add([IO.File]::Open($entry.FullName, [IO.FileMode]::Open,
+            [IO.FileAccess]::Read, [IO.FileShare]::Read))
+    }
     try { $index = Get-Content -LiteralPath $indexFiles[0].FullName -Raw | ConvertFrom-Json -ErrorAction Stop }
     catch { throw 'Private archive index is not valid JSON.' }
     if ([string]::IsNullOrWhiteSpace($UpdatePublicKeyring) -or
@@ -286,6 +292,8 @@ if (-not $LocalValidationOnly) {
         throw 'Production private archive upload is HOLD; only explicit mocked transport is permitted.'
     }
 }
+$archiveLocks = [Collections.Generic.List[IO.FileStream]]::new()
+try {
 $archive = Assert-ArchiveInput -Directory $ArchiveDirectory
 if ($LocalValidationOnly) {
     Write-Output 'Private archive handoff validated; no network request performed.'
@@ -413,3 +421,6 @@ foreach ($expected in $archive.Assets) {
     }
 }
 Write-Output 'Private archive draft verified and remains unpublished.'
+} finally {
+    foreach ($lock in $archiveLocks) { $lock.Dispose() }
+}

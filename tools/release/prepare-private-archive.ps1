@@ -145,6 +145,12 @@ function Get-ValidatedReleaseFiles([string]$Directory, [string]$Application, [st
         }
     }
 
+    # Hold the exact input files through validation, compression and index
+    # creation. Protected parent directories remain a host qualification gate.
+    foreach ($file in $files) {
+        $inputLocks.Add([IO.File]::Open($file.FullName, [IO.FileMode]::Open,
+            [IO.FileAccess]::Read, [IO.FileShare]::Read))
+    }
     $provenance = Assert-Provenance -Path $provenanceFiles[0].FullName -Application $Application `
         -Sha $Sha -Ref $Ref -SourceRunId $SourceRunId -SourceRunAttempt $SourceRunAttempt `
         -SourceArtifactId $SourceArtifactId -SourceArtifactDigest $SourceArtifactDigest `
@@ -227,6 +233,8 @@ if ((Test-PathContains $buyerRoot $sellerRoot) -or (Test-PathContains $sellerRoo
     throw 'Buyer, seller, and archive output directories must be separate, non-overlapping paths.'
 }
 
+$inputLocks = [Collections.Generic.List[IO.FileStream]]::new()
+try {
 $buyer = Get-ValidatedReleaseFiles -Directory $buyerRoot -Application 'buyer' -Sha $SourceSha `
     -Ref $SourceRef -SourceRunId $SourceRunId -SourceRunAttempt $SourceRunAttempt `
     -SourceArtifactId $SourceArtifactId -SourceArtifactDigest $SourceArtifactDigest `
@@ -308,3 +316,6 @@ $index = [ordered]@{
 $indexPath = Join-Path $outputPath 'archive-index.json'
 [IO.File]::WriteAllText($indexPath, (($index | ConvertTo-Json -Depth 8) + "`n"), [Text.UTF8Encoding]::new($false))
 Write-Output "Private archive bundles prepared and hashed for $SourceSha ($Version); no network action performed."
+} finally {
+    foreach ($lock in $inputLocks) { $lock.Dispose() }
+}
