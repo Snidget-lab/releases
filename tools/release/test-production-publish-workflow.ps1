@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$workflow = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/heat3-production-publish.yml') -Raw), "`r`n", "`n")
+$workflow = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot './reference-workflows/heat3-production-publish.yml') -Raw), "`r`n", "`n")
 $publisher = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot 'publish-buyer-release.ps1') -Raw), "`r`n", "`n")
 $preparer = [regex]::Match($publisher, '(?ms)^function Prepare-PrivateArchive\(.*?(?=^function Compare-Version\()')
 if (-not $preparer.Success) { throw 'Private buyer-only archive preparation function is missing.' }

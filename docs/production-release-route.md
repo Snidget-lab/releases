@@ -1,5 +1,7 @@
 # HEAT3 production release route
 
+> **Public control-plane retirement:** the three legacy private-input workflow definitions are now preserved only in `tools/release/reference-workflows/` and are not registered Actions workflows. Historical paths and claims below describe prior candidates, not current live capabilities. Only the opaque authorization workflow and credential-free CI are active in this candidate. No production dispatch, signing, or publishing is authorized.
+
 > **Migration HOLD — 2026-12-10:** the approved target is a private product repository for private releases and a shared public coordinator/release feed for buyer downloads. The historical separate-feed/archive design below is not authorization for live production. The legacy live preflight is disabled until the replacement privacy boundary, route, approvals and tests are reviewed. Public metadata must be constructed from a buyer-only allowlist; full internal evidence must never be copied into public releases. Public workflow inputs, logs, artifacts and caches must also be treated as public. Do not dispatch production workflows during migration.
 
 > **Current no-Team production policy — 2026-12-09**

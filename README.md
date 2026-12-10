@@ -1,21 +1,15 @@
-# Snidget Lab — release coordinator
+# Snidget Lab — shared release coordinator and customer downloads
 
-This repository is the public **release-control plane** for Snidget Lab products. It contains coordinator workflows, release tooling and operational documentation. It is **not** a customer download feed.
+This public repository is the shared control plane and public download feed for Snidget Lab products. Product releases use distinct product-scoped tags; clients must select their own product, never the global latest release.
 
 ## HEAT3 release destinations
 
-HEAT3 keeps three separate roles:
+- The private product repository stores source, internal provenance and private buyer/seller archives.
+- This public repository stores reviewed coordinator tooling, opaque authorization events and only approved customer packages and public metadata.
+- No separate public feed or third private archive repository is required for HEAT3.
 
-1. `Snidget-lab/releases` — public coordinator only. Do not upload buyer packages or create customer-facing product tags here.
-2. `Snidget-lab/private-releases` — private staging archive for signed buyer and seller bundles. It is not the root of trust.
-3. A separate public buyer-only repository — customer packages, signed update manifests and permitted public documentation only.
+The approved buyer update destination is `https://github.com/Snidget-lab/releases/releases/`. Production remains blocked during the confidential-execution migration. No private source, private identifiers, credentials, seller packages or internal evidence should be submitted to public Actions, issues, commits, releases, artifacts or caches.
 
-The buyer-only repository must be explicitly approved and configured through `HEAT3_BUYER_FEED_REPOSITORY` and `HEAT3_BUYER_FEED_URL`. Until then, production preflight fails closed and no buyer package is signed or published. Do not treat this repository's GitHub Releases page as a product update channel.
+The active authorization workflow accepts only an opaque random request ID and the purpose (sign or publish). It performs no signing or publication. The previous private-input workflows are non-executable reference files under `tools/release/reference-workflows/`; do not dispatch or copy them into the active workflow directory. The private executor must independently verify authorization and all source, archive and trust checks before any release.
 
-## Release controls
-
-The coordinator independently verifies the exact source-main commit, its merged PR and fresh independent approval, canonical source CI, candidate artifact identity and digest, protected coordinator ruleset, production environment approvals, signed private archive inventory and the configured buyer destination.
-
-The source and private staging repositories remain private. Their lack of native branch protection on the current GitHub plan is handled through explicit compensating controls; those controls are not represented as equivalent to branch protection.
-
-The current implementation, configuration requirements and exact remaining owner decisions are documented in [the HEAT3 production release route](docs/production-release-route.md).
+See [the production release route](docs/production-release-route.md) for historical implementation evidence and current migration HOLD.

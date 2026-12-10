@@ -1,6 +1,23 @@
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot '../..'
 $workflow = Get-Content -LiteralPath (Join-Path $root '.github/workflows/heat3-release-authorization.yml') -Raw
+# Legacy private-input workflows are deliberately inert reference material.
+foreach ($name in @('heat3-production-sign.yml','heat3-production-publish.yml','heat3-release-preflight.yml')) {
+    if (Test-Path -LiteralPath (Join-Path $root ".github/workflows/$name")) {
+        throw 'A retired private-input workflow is still publicly dispatchable.'
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $root "tools/release/reference-workflows/$name") -PathType Leaf)) {
+        throw 'A retired workflow reference is missing.'
+    }
+}
+foreach ($active in @(Get-ChildItem -LiteralPath (Join-Path $root '.github/workflows') -File)) {
+    $text = Get-Content -LiteralPath $active.FullName -Raw
+    if ($text -match '(?m)^\s+(source_sha|private_archive_release_id):\s*$' -or
+        $text -match '(?i)secrets\.HEAT3_.*(PRIVATE_KEY|SIGNING_SEED|CERTIFICATE|PASSWORD)' -or
+        $text -match '(?i)uses:\s*\./tools/release/reference-workflows/') {
+        throw 'An active public workflow declares a private input, privileged credential or retired reference.'
+    }
+}
 # Approval is an opaque control-plane event, not authority to execute private operations.
 if ([regex]::Matches($workflow, '(?m)^permissions: \{\}\s*$').Count -ne 1 -or
     [regex]::Matches($workflow, '(?m)^\s*permissions:').Count -ne 1 -or

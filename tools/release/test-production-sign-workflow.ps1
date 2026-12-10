@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 
-$workflowPath = Join-Path $PSScriptRoot '../../.github/workflows/heat3-production-sign.yml'
+$workflowPath = Join-Path $PSScriptRoot './reference-workflows/heat3-production-sign.yml'
 $workflow = [regex]::Replace((Get-Content -LiteralPath $workflowPath -Raw), "`r`n", "`n")
-$preflightWorkflow = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/heat3-release-preflight.yml') -Raw), "`r`n", "`n")
+$preflightWorkflow = [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot './reference-workflows/heat3-release-preflight.yml') -Raw), "`r`n", "`n")
 $postApproval = [regex]::Match($workflow, '(?ms)^  post-approval-revalidation:\r?\n(?<body>.*?)(?=^\s{2}[A-Za-z0-9_-]+:\r?\n|\z)')
 if (-not $postApproval.Success) { throw 'The protected post-approval production job is missing.' }
 $job = $postApproval.Groups['body'].Value

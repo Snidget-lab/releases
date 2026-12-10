@@ -5,8 +5,11 @@ on:
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
       - '.github/workflows/heat3-production-sign.yml'
+      - 'tools/release/reference-workflows/heat3-production-sign.yml'
       - '.github/workflows/heat3-production-publish.yml'
+      - 'tools/release/reference-workflows/heat3-production-publish.yml'
       - '.github/workflows/heat3-release-preflight.yml'
+      - 'tools/release/reference-workflows/heat3-release-preflight.yml'
       - '.github/workflows/heat3-release-authorization.yml'
       - 'tools/release/test-release-authorization-workflow.ps1'
       - 'docs/production-release-route.md'
@@ -39,8 +42,11 @@ on:
     paths:
       - '.github/workflows/heat3-artifact-sign.yml'
       - '.github/workflows/heat3-production-sign.yml'
+      - 'tools/release/reference-workflows/heat3-production-sign.yml'
       - '.github/workflows/heat3-production-publish.yml'
+      - 'tools/release/reference-workflows/heat3-production-publish.yml'
       - '.github/workflows/heat3-release-preflight.yml'
+      - 'tools/release/reference-workflows/heat3-release-preflight.yml'
       - '.github/workflows/heat3-release-authorization.yml'
       - 'tools/release/test-release-authorization-workflow.ps1'
       - 'docs/production-release-route.md'
