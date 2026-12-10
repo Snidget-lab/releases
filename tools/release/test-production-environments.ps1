@@ -5,8 +5,8 @@ New-Item -ItemType Directory -Path $temp | Out-Null
 $fixturePath = Join-Path $temp 'fixture.json'
 
 $reviewers = @(
-    [pscustomobject]@{ type = 'User'; id = 1001 }
-    [pscustomobject]@{ type = 'User'; id = 1002 }
+    [pscustomobject]@{ type = 'User'; reviewer = [pscustomobject]@{ id = 1001; login = 'fixture-reviewer-1' } }
+    [pscustomobject]@{ type = 'User'; reviewer = [pscustomobject]@{ id = 1002; login = 'fixture-reviewer-2' } }
 )
 $mainRules = @(
     [pscustomobject]@{ type = 'deletion' }
@@ -15,7 +15,7 @@ $mainRules = @(
         type = 'pull_request'
         parameters = [pscustomobject]@{
             required_approving_review_count = 1
-            dismiss_stale_reviews = $true
+            dismiss_stale_reviews_on_push = $true
         }
     }
     [pscustomobject]@{
@@ -124,6 +124,13 @@ Test-Rejected 'coordinator default branch changed' { param($x) $x.repository.def
 Test-Rejected 'main ruleset inactive' { param($x) $x.rulesets[0].enforcement = 'disabled' }
 Test-Rejected 'main ruleset missing deletion protection' { param($x) $x.rulesets[0].rules = @($x.rulesets[0].rules | Where-Object type -ne 'deletion') }
 Test-Rejected 'main ruleset missing required review' { param($x) $x.rulesets[0].rules[2].parameters.required_approving_review_count = 0 }
+Test-Rejected 'main ruleset retains stale review approvals' { param($x) $x.rulesets[0].rules[2].parameters.dismiss_stale_reviews_on_push = $false }
+Test-Rejected 'main ruleset has only obsolete stale-review field' {
+    param($x)
+    $parameters = $x.rulesets[0].rules[2].parameters
+    $parameters.PSObject.Properties.Remove('dismiss_stale_reviews_on_push')
+    $parameters | Add-Member -NotePropertyName dismiss_stale_reviews -NotePropertyValue $true
+}
 Test-Rejected 'main ruleset missing required coordinator CI' { param($x) $x.rulesets[0].rules = @($x.rulesets[0].rules | Where-Object type -ne 'required_status_checks') }
 Test-Rejected 'main ruleset has wrong required coordinator CI' { param($x) $x.rulesets[0].rules[3].parameters.required_status_checks[0].context = 'Other workflow' }
 Test-Rejected 'main ruleset allows stale required CI' { param($x) $x.rulesets[0].rules[3].parameters.strict_required_status_checks_policy = $false }
@@ -132,6 +139,22 @@ Test-Rejected 'product tag ruleset missing deletion protection' { param($x) $x.r
 Test-Rejected 'product tag ruleset missing update protection' { param($x) $x.rulesets[1].rules = @($x.rulesets[1].rules | Where-Object type -ne 'update') }
 Test-Rejected 'production-sign has only one eligible reviewer' { param($x) $x.environments.'production-sign'.protection_rules[0].reviewers = @($reviewers[0]) }
 Test-Rejected 'production-publish has only one eligible reviewer' { param($x) $x.environments.'production-publish'.protection_rules[0].reviewers = @($reviewers[0]) }
+Test-Rejected 'duplicate nested reviewer identities' {
+    param($x)
+    $entries = $x.environments.'production-sign'.protection_rules[0].reviewers
+    $entries[1].reviewer.id = $entries[0].reviewer.id
+}
+Test-Rejected 'reviewer IDs supplied only at obsolete top level' {
+    param($x)
+    $x.environments.'production-sign'.protection_rules[0].reviewers = @(
+        [pscustomobject]@{ type = 'User'; id = 1001 },
+        [pscustomobject]@{ type = 'Team'; id = 1002 }
+    )
+}
+Test-Rejected 'reviewer has invalid nested identity' {
+    param($x)
+    $x.environments.'production-publish'.protection_rules[0].reviewers[1].reviewer.id = 0
+}
 Test-Rejected 'self-review is allowed' { param($x) $x.environments.'production-sign'.protection_rules[0].prevent_self_review = $false }
 Test-Rejected 'administrator bypass is enabled' { param($x) $x.environments.'production-publish'.can_admins_bypass = $true }
 Test-Rejected 'production-sign branch policy is unrestricted' { param($x) $x.environments.'production-sign'.deployment_branch_policy.custom_branch_policies = $false }
@@ -155,4 +178,4 @@ Test-Rejected 'buyer feed URL does not match repository' { param($x) $x.buyer_fe
 Test-Rejected 'buyer feed tree is truncated' { param($x) $x.buyer_feed.tree.truncated = $true }
 
 Remove-Item -LiteralPath $temp -Recurse -Force
-Write-Output 'Production environment fixture tests: PASS (1 eligible, 26 fail-closed cases).'
+Write-Output 'Production environment fixture tests: PASS (1 eligible, 31 fail-closed cases).'

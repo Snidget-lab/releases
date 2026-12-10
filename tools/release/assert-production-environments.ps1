@@ -74,7 +74,7 @@ function Assert-ReleaseConfiguration([object]$State) {
     $pullRules = @($mainRules | Where-Object { $_.type -ceq 'pull_request' })
     if ($pullRules.Count -ne 1 -or
         [int]$pullRules[0].parameters.required_approving_review_count -lt 1 -or
-        $pullRules[0].parameters.dismiss_stale_reviews -ne $true) {
+        $pullRules[0].parameters.dismiss_stale_reviews_on_push -ne $true) {
         throw 'Coordinator main must require a fresh pull-request approval.'
     }
     $statusRules = @($mainRules | Where-Object { $_.type -ceq 'required_status_checks' })
@@ -99,7 +99,17 @@ function Assert-ReleaseConfiguration([object]$State) {
         $reviewRules = @($environment.protection_rules | Where-Object { $_.type -ceq 'required_reviewers' })
         if ($reviewRules.Count -ne 1) { throw "Environment '$name' must require eligible reviewers." }
         $reviewers = @($reviewRules[0].reviewers)
-        $reviewerKeys = @($reviewers | ForEach-Object { "$($_.type):$($_.id)" } | Sort-Object -Unique)
+        # GitHub GET environment returns { type, reviewer: { id, ... } }.
+        # Reject malformed identities before counting distinct configured reviewers.
+        $reviewerKeys = @(foreach ($entry in $reviewers) {
+            $id = $entry.reviewer.id
+            if ($entry.type -cnotin @('User', 'Team') -or
+                ($id -isnot [int] -and $id -isnot [long]) -or $id -le 0) {
+                throw "Environment '$name' contains an invalid reviewer identity."
+            }
+            "$($entry.type):$id"
+        })
+        $reviewerKeys = @($reviewerKeys | Sort-Object -Unique)
         if ($reviewerKeys.Count -lt 2) {
             throw "Environment '$name' needs at least two eligible reviewer identities; one independent approval is required per deployment."
         }
