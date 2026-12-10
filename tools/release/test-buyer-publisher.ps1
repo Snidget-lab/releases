@@ -341,7 +341,10 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
                 $id = $global:BuyerPublisherMockState.Fixture.ProductId
                 return (Get-Response 200 @([pscustomobject]@{ tag_name="$id-v2.0.1"; draft=$false; prerelease=$false }))
             }
-            return (Get-Response 200 (,@()))
+            if ($global:BuyerPublisherMockState.Scenario -ceq 'invalid-release-inventory') {
+                return (Get-Response 200 ([pscustomobject]@{ invalid = $true }))
+            }
+            return (Get-Response 200 '[]')
         }
         if ($Method -ceq 'GET' -and $path -match '/git/ref/tags/') {
             $state = $global:BuyerPublisherMockState
@@ -601,6 +604,17 @@ try {
         throw 'Buyer publisher did not reject a non-monotonic version before mutation.'
     }
     Write-Output 'PASS: non-monotonic version rejected before public mutation.'
+    Set-Mock $fixture 'invalid-release-inventory'
+    $invalidInventoryRejected = $false
+    try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null }
+    catch {
+        if ($_.Exception.Message -cne 'Public release inventory is invalid.') { throw }
+        $invalidInventoryRejected = $true
+    }
+    if (-not $invalidInventoryRejected -or $global:BuyerPublisherMockState.Mutations -ne 0) {
+        throw 'Non-array release inventory reached public mutation.'
+    }
+    Write-Output 'PASS: malformed release inventory rejected before public mutation.'
     foreach ($scenario in @('higher-before-promotion','wrong-tag-before-promotion')) {
         Set-Mock $fixture $scenario
         $rejected = $false

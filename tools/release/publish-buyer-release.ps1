@@ -91,7 +91,8 @@ function Invoke-GitHubJson([string]$Method, [string]$Path, [object]$Body, [strin
     if ($status -notin $ExpectedStatus) { throw "GitHub API request failed with HTTP $status; response details were withheld." }
     $data = $null
     if (-not [string]::IsNullOrWhiteSpace([string]$response.Content)) {
-        try { $data = $response.Content | ConvertFrom-Json -ErrorAction Stop }
+        # Preserve the root JSON shape, including zero/one-element arrays.
+        try { $data = ConvertFrom-Json -InputObject ([string]$response.Content) -NoEnumerate -ErrorAction Stop }
         catch { throw 'GitHub API returned invalid JSON; response details were withheld.' }
     }
     return [pscustomobject]@{ Status = $status; Data = $data }
