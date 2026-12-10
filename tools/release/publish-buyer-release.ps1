@@ -541,7 +541,38 @@ function Compare-Version([string]$Left, [string]$Right) {
     return 0
 }
 
-function New-PublicBuyerProjection([object]$Validated, [string]$PrivateBuyerDirectory, [string]$PublicDirectory) {
+function Open-PinnedBuyerFile([string]$Path, [object]$Record) {
+    $file = Get-Item -LiteralPath $Path -Force
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Buyer projection input must be a regular file.'
+    }
+    # Windows file sharing denies concurrent writes and deletion while the
+    # read handle is retained. The trusted worker must also isolate the
+    # enclosing directory and OS identity from untrusted writers.
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
+        if ($stream.Length -ne [long]$Record.size_bytes -or $hash -cne $Record.sha256) {
+            throw 'Buyer file differs from its fixed signed or projected inventory.'
+        }
+        $stream.Position = 0
+        return $stream
+    } catch { $stream.Dispose(); throw }
+}
+
+function Write-ProjectedMetadata([string]$Directory, [string]$Name, [string]$Text) {
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text)
+    $stream = [IO.File]::Open((Join-Path $Directory $Name), [IO.FileMode]::CreateNew,
+        [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+    return [ordered]@{
+        name = $Name
+        sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        size_bytes = $bytes.Length
+    }
+}
+
+function New-PublicBuyerProjection([object]$Validated, [string]$PrivateBuyerDirectory, [string]$PublicDirectory, [object[]]$SignedRecords) {
     # Never publish internal provenance or its checksum. Reconstruct the public
     # description from verified buyer payload bytes and approved public identity.
     $version = [string]$Validated.Index.version
@@ -550,14 +581,18 @@ function New-PublicBuyerProjection([object]$Validated, [string]$PrivateBuyerDire
     $records = @(foreach ($name in $names) {
         $source = Join-Path $PrivateBuyerDirectory $name
         $destination = Join-Path $PublicDirectory $name
-        $expectedHash = Get-Hash $source
-        $expectedSize = (Get-Item -LiteralPath $source).Length
-        [IO.File]::Copy($source, $destination, $false)
-        if ((Get-Hash $destination) -cne $expectedHash -or
-            (Get-Item -LiteralPath $destination).Length -ne $expectedSize) {
-            throw 'Public buyer projection changed a verified payload.'
-        }
-        [ordered]@{ name = $name; sha256 = $expectedHash; size_bytes = $expectedSize }
+        $matches = @($SignedRecords | Where-Object name -CEQ $name)
+        if ($matches.Count -ne 1) { throw 'Signed buyer asset record is missing or ambiguous.' }
+        $record = [ordered]@{ name = $name; sha256 = [string]$matches[0].sha256; size_bytes = [long]$matches[0].size_bytes }
+        $inputStream = Open-PinnedBuyerFile $source $record
+        try {
+            $outputStream = [IO.File]::Open($destination, [IO.FileMode]::CreateNew,
+                [IO.FileAccess]::Write, [IO.FileShare]::None)
+            try { $inputStream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+        } finally { $inputStream.Dispose() }
+        $check = Open-PinnedBuyerFile $destination $record
+        $check.Dispose()
+        $record
     })
     $publicProvenance = [ordered]@{
         schema_version = 1
@@ -566,20 +601,56 @@ function New-PublicBuyerProjection([object]$Validated, [string]$PrivateBuyerDire
         platform = 'windows-x86_64'
         artifacts = $records
     }
-    $encoding = [Text.UTF8Encoding]::new($false)
-    [IO.File]::WriteAllText((Join-Path $PublicDirectory 'release-provenance.json'),
-        (($publicProvenance | ConvertTo-Json -Depth 6) + "`n"), $encoding)
+    $metadata = Write-ProjectedMetadata $PublicDirectory 'release-provenance.json' (($publicProvenance | ConvertTo-Json -Depth 6) + "`n")
+    $allRecords = @($records + $metadata)
     $sumNames = @($names + 'release-provenance.json' | Sort-Object)
     $sums = @(foreach ($name in $sumNames) {
-        "$(Get-Hash (Join-Path $PublicDirectory $name)) *$name"
+        $record = @($allRecords | Where-Object { $_.name -ceq $name })
+        if ($record.Count -ne 1) { throw 'Public checksum inventory is ambiguous.' }
+        "$($record[0].sha256) *$name"
     })
-    [IO.File]::WriteAllText((Join-Path $PublicDirectory 'SHA256SUMS'), (($sums -join "`n") + "`n"), $encoding)
+    $allRecords += Write-ProjectedMetadata $PublicDirectory 'SHA256SUMS' (($sums -join "`n") + "`n")
     return [pscustomobject]@{
         Index = $Validated.Index
         ZipName = $Validated.ZipName
         Names = @($sumNames + 'SHA256SUMS' | Sort-Object)
+        Records = @($allRecords)
         PublicDirectory = $PublicDirectory
     }
+}
+
+function Get-ProjectedRecord([object]$Validated, [string]$Name) {
+    $record = @($Validated.Records | Where-Object { $_.name -ceq $Name })
+    if ($record.Count -ne 1) { throw 'Public projection record missing or ambiguous.' }
+    return $record[0]
+}
+
+function Assert-PublicTagTarget([string]$Tag, [string]$Sha, [string]$Token, [switch]$AllowAbsent) {
+    $path = [uri]::EscapeDataString($Tag)
+    $ref = Invoke-GitHubJson GET "repos/$($script:PublicRepository)/git/ref/tags/$path" $null $Token @(200,404)
+    if ($ref.Status -eq 404 -and $AllowAbsent) { return }
+    if ($ref.Status -ne 200 -or $ref.Data.ref -cne "refs/tags/$Tag" -or
+        $ref.Data.object.type -cne 'commit' -or $ref.Data.object.sha -cne $Sha) {
+        throw 'Public product tag does not resolve to the exact approved coordinator commit.'
+    }
+}
+
+function Get-MaxPublishedVersion([string]$ProductId, [string]$Token) {
+    $maxVersion = $null
+    for ($page = 1; $page -le 10; $page++) {
+        $list = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)/releases?per_page=100&page=$page" $null $Token @(200)).Data
+        if ($list -isnot [array] -or $list.Count -gt 100) { throw 'Public release inventory is invalid.' }
+        foreach ($item in $list) {
+            if ($item.draft -eq $false -and $item.prerelease -eq $false -and
+                $item.tag_name -cmatch ('^' + [regex]::Escape($ProductId) + '-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')) {
+                $version = $Matches[1] + '.' + $Matches[2] + '.' + $Matches[3]
+                if ($null -eq $maxVersion -or (Compare-Version $version $maxVersion) -gt 0) { $maxVersion = $version }
+            }
+        }
+        if ($list.Count -lt 100) { break }
+        if ($page -eq 10) { throw 'Product release history exceeds the bounded monotonicity scan.' }
+    }
+    return $maxVersion
 }
 
 function Invoke-Publication([object]$Validated) {
@@ -606,35 +677,22 @@ function Invoke-Publication([object]$Validated) {
     $existingResponse = Invoke-GitHubJson GET "repos/$($script:PublicRepository)/releases/tags/$expectedPath" $null $token @(200, 404)
     $release = if ($existingResponse.Status -eq 200) { $existingResponse.Data } else { $null }
 
-    $publishedVersions = [Collections.Generic.List[string]]::new()
-    for ($page = 1; $page -le 10; $page++) {
-        $list = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)/releases?per_page=100&page=$page" $null $token @(200)).Data
-        if ($list -isnot [array] -or $list.Count -gt 100) { throw 'Public release inventory is invalid.' }
-        foreach ($item in $list) {
-            if ($item.draft -eq $false -and $item.prerelease -eq $false -and
-                $item.tag_name -match ('^' + [regex]::Escape($productId) + '-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')) {
-                $publishedVersions.Add($Matches[1] + '.' + $Matches[2] + '.' + $Matches[3])
-            }
-        }
-        if ($list.Count -lt 100) { break }
-        if ($page -eq 10) { throw 'Product release history exceeds the bounded monotonicity scan.' }
-    }
-    $maxVersion = $null
-    foreach ($candidate in $publishedVersions) {
-        if ($null -eq $maxVersion -or (Compare-Version $candidate $maxVersion) -gt 0) { $maxVersion = $candidate }
-    }
+    $approvedSha = [string]$Validated.Index.coordinator_commit
+    $maxVersion = Get-MaxPublishedVersion $productId $token
     if ($null -ne $release -and $release.draft -eq $false -and $release.prerelease -eq $false) {
-        if ($release.tag_name -cne $tag -or $release.target_commitish -cne 'main') { throw 'Existing public release identity conflicts with the buyer candidate.' }
+        if ($release.tag_name -cne $tag -or $release.target_commitish -cne $approvedSha) { throw 'Existing public release identity conflicts with the buyer candidate.' }
+        Assert-PublicTagTarget $tag $approvedSha $token
         Assert-PublicAssetsExact $release $expectedFiles $Validated
         Write-Output "Buyer release already exists with exact verified assets: $tag. No mutation performed."
         return
     }
     if ($null -ne $release) {
         if ($release.tag_name -cne $tag -or $release.draft -ne $true -or $release.prerelease -ne $false -or
-            $release.target_commitish -cne 'main' -or $release.name -cne "HEAT3 $version" -or
+            $release.target_commitish -cne $approvedSha -or $release.name -cne "HEAT3 $version" -or
             $release.body -cne "Stable buyer release for Product ID $productId.") {
             throw 'Existing product-tag draft conflicts with the validated buyer candidate.'
         }
+        Assert-PublicTagTarget $tag $approvedSha $token -AllowAbsent
         if ($null -ne $maxVersion -and (Compare-Version $version $maxVersion) -le 0) {
             throw 'A draft retry is not monotonic relative to already published product versions.'
         }
@@ -646,7 +704,7 @@ function Invoke-Publication([object]$Validated) {
         if ($ref.Status -eq 200) { throw 'Product version tag already exists without a resumable release.' }
         $create = [ordered]@{
             tag_name = $tag
-            target_commitish = 'main'
+            target_commitish = $approvedSha
             name = "HEAT3 $version"
             body = "Stable buyer release for Product ID $productId."
             draft = $true
@@ -655,7 +713,7 @@ function Invoke-Publication([object]$Validated) {
         }
         $release = (Invoke-GitHubJson POST "repos/$($script:PublicRepository)/releases" $create $token @(201)).Data
         if ($release.tag_name -cne $tag -or $release.draft -ne $true -or
-            $release.target_commitish -cne 'main') {
+            $release.target_commitish -cne $approvedSha) {
             throw 'New public buyer draft release does not match the requested product identity.'
         }
     }
@@ -665,10 +723,9 @@ function Invoke-Publication([object]$Validated) {
         throw 'Existing public buyer draft contains an asset outside the exact publication allowlist.'
     }
     foreach ($remote in $assetState) {
-        $local = Join-Path $Validated.PublicDirectory $remote.name
-        if (-not (Test-Path -LiteralPath $local -PathType Leaf) -or
-            $remote.digest -cne "sha256:$(Get-Hash $local)" -or
-            [long]$remote.size -ne [long](Get-Item -LiteralPath $local).Length) {
+        $expected = Get-ProjectedRecord $Validated $remote.name
+        if ($remote.digest -cne "sha256:$($expected.sha256)" -or
+            [long]$remote.size -ne [long]$expected.size_bytes) {
             throw "Existing public draft asset '$($remote.name)' differs from the buyer candidate; it will not be overwritten."
         }
     }
@@ -691,13 +748,22 @@ function Invoke-Publication([object]$Validated) {
 
     $draft = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)/releases/$($release.id)" $null $token @(200)).Data
     Assert-PublicAssetsExact $draft $expectedFiles $Validated -AllowDraft
+    if ($draft.id -ne $release.id -or $draft.target_commitish -cne $approvedSha) {
+        throw 'Public draft identity changed before promotion.'
+    }
+    Assert-PublicTagTarget $tag $approvedSha $token -AllowAbsent
+    $latest = Get-MaxPublishedVersion $productId $token
+    if ($null -ne $latest -and (Compare-Version $version $latest) -le 0) {
+        throw 'A newer or equal product version appeared before promotion.'
+    }
     $patch = [ordered]@{ draft = $false; prerelease = $false; make_latest = 'false' }
     [void](Invoke-GitHubJson PATCH "repos/$($script:PublicRepository)/releases/$($release.id)" $patch $token @(200))
     $published = (Invoke-GitHubJson GET "repos/$($script:PublicRepository)/releases/tags/$expectedPath" $null $token @(200)).Data
     if ($published.id -ne $release.id -or $published.tag_name -cne $tag -or
-        $published.draft -ne $false -or $published.prerelease -ne $false) {
+        $published.draft -ne $false -or $published.prerelease -ne $false -or $published.target_commitish -cne $approvedSha) {
         throw 'Public buyer release read-back did not confirm the exact published product tag.'
     }
+    Assert-PublicTagTarget $tag $approvedSha $token
     Assert-PublicAssetsExact $published $expectedFiles $Validated
     Write-Output "Buyer release published and read back with only the exact allowlist: $tag."
 }
@@ -714,11 +780,11 @@ function Assert-PublicAssetsExact([object]$Release, [string[]]$ExpectedNames, [o
         throw 'Public release read-back contains missing or unexpected assets.'
     }
     foreach ($name in $ExpectedNames) {
-        $local = Join-Path $Validated.PublicDirectory $name
+        $expected = Get-ProjectedRecord $Validated $name
         $remote = @($assets | Where-Object name -CEQ $name)
         if ($remote.Count -ne 1 -or $remote[0].state -cne 'uploaded' -or
-            $remote[0].digest -cne "sha256:$(Get-Hash $local)" -or
-            [long]$remote[0].size -ne [long](Get-Item -LiteralPath $local).Length) {
+            $remote[0].digest -cne "sha256:$($expected.sha256)" -or
+            [long]$remote[0].size -ne [long]$expected.size_bytes) {
             throw "Public release asset '$name' failed digest/size read-back."
         }
     }
@@ -782,8 +848,16 @@ if ($Mode -in @('Validate', 'Publish')) {
         $publicDirectory = Join-Path $stageRoot ('public-buyer-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $publicDirectory -ErrorAction Stop | Out-Null
         try {
-            $publicProjection = New-PublicBuyerProjection $validated $buyerPath $publicDirectory
-            Invoke-Publication $publicProjection
+            # Signed archive inventory remains the reference, even if a
+            # local source file changes after earlier payload validation.
+            $publicProjection = New-PublicBuyerProjection $validated $buyerPath $publicDirectory @($bundles.Buyer.files)
+            $locks = [Collections.Generic.List[IO.FileStream]]::new()
+            try {
+                foreach ($record in $publicProjection.Records) {
+                    $locks.Add((Open-PinnedBuyerFile (Join-Path $publicDirectory $record.name) $record))
+                }
+                Invoke-Publication $publicProjection
+            } finally { foreach ($lock in $locks) { $lock.Dispose() } }
         } finally {
             Remove-Item -LiteralPath $publicDirectory -Recurse -Force -ErrorAction Stop
         }

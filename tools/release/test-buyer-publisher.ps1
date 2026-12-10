@@ -327,13 +327,26 @@ function Set-Mock([object]$Fixture, [string]$Scenario) {
         }
         if ($Method -ceq 'GET' -and $path -ceq '/repos/Snidget-lab/releases/releases' -and
             $uriValue.Query -match 'per_page=100') {
-            if ($global:BuyerPublisherMockState.Scenario -ceq 'higher-version') {
+            if ($global:BuyerPublisherMockState.Scenario -ceq 'higher-version' -or
+                ($global:BuyerPublisherMockState.Scenario -ceq 'higher-before-promotion' -and $global:BuyerPublisherMockState.Uploads -eq 5)) {
                 $id = $global:BuyerPublisherMockState.Fixture.ProductId
                 return (Get-Response 200 @([pscustomobject]@{ tag_name="$id-v2.0.1"; draft=$false; prerelease=$false }))
             }
             return (Get-Response 200 (,@()))
         }
-        if ($Method -ceq 'GET' -and $path -match '/git/ref/tags/') { return (Get-Response 404 ([pscustomobject]@{ message='Not Found' })) }
+        if ($Method -ceq 'GET' -and $path -match '/git/ref/tags/') {
+            $state = $global:BuyerPublisherMockState
+            if ($state.PublicRelease -and (-not $state.PublicRelease.draft -or
+                ($state.Scenario -ceq 'wrong-tag-before-promotion' -and $state.Uploads -eq 5))) {
+                $sha = $state.PublicRelease.target_commitish
+                if ($state.Scenario -in @('wrong-tag-before-promotion','wrong-published-tag')) { $sha = 'f' * 40 }
+                return (Get-Response 200 ([pscustomobject]@{
+                    ref = "refs/tags/$($state.PublicRelease.tag_name)"
+                    object = [pscustomobject]@{ type='commit'; sha=$sha }
+                }))
+            }
+            return (Get-Response 404 ([pscustomobject]@{ message='Not Found' }))
+        }
         if ($Method -ceq 'POST' -and $uriValue.Host -ceq 'api.github.test' -and $path -ceq '/repos/Snidget-lab/releases/releases') {
             $request = $Body | ConvertFrom-Json
             $global:BuyerPublisherMockState.PublicRelease = [pscustomobject]@{
@@ -493,6 +506,7 @@ try {
     if ($global:BuyerPublisherMockState.PublicRelease.draft -ne $false -or
         $global:BuyerPublisherMockState.PublicRelease.prerelease -ne $false -or
         $global:BuyerPublisherMockState.PublicRelease.make_latest -cne 'false' -or
+        $global:BuyerPublisherMockState.PublicRelease.target_commitish -cne $fixture.CoordinatorSha -or
         $global:BuyerPublisherMockState.PublicRelease.assets.Count -ne 5 -or
         @($global:BuyerPublisherMockState.PublicRelease.assets | Where-Object { $_.name -match 'seller|archive-index' }).Count -gt 0) {
         throw 'Buyer publisher did not publish exactly the product-scoped five-file allowlist.'
@@ -574,6 +588,34 @@ try {
         throw 'Buyer publisher did not reject a non-monotonic version before mutation.'
     }
     Write-Output 'PASS: non-monotonic version rejected before public mutation.'
+    foreach ($scenario in @('higher-before-promotion','wrong-tag-before-promotion')) {
+        Set-Mock $fixture $scenario
+        $rejected = $false
+        try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null }
+        catch {
+            if ($_.Exception.Message -notmatch 'newer or equal product version|exact approved coordinator commit') { throw }
+            $rejected = $true
+        }
+        if (-not $rejected -or -not $global:BuyerPublisherMockState.PublicRelease.draft -or
+            @($global:BuyerPublisherMockState.Calls | Where-Object Method -CEQ 'PATCH').Count -ne 0) {
+            throw 'Changed product history or tag target did not prevent promotion.'
+        }
+    }
+    Write-Output 'PASS: late higher version and wrong existing tag prevent promotion.'
+    Set-Mock $fixture 'valid'
+    Invoke-Publisher $fixture Publish -FixtureMode | Out-Null
+    $global:BuyerPublisherMockState.Scenario = 'wrong-published-tag'
+    $before = $global:BuyerPublisherMockState.Mutations
+    $rejected = $false
+    try { Invoke-Publisher $fixture Publish -FixtureMode | Out-Null }
+    catch {
+        if ($_.Exception.Message -notmatch 'exact approved coordinator commit') { throw }
+        $rejected = $true
+    }
+    if (-not $rejected -or $global:BuyerPublisherMockState.Mutations -ne $before) {
+        throw 'Published retry accepted an incorrect immutable tag target.'
+    }
+    Write-Output 'PASS: wrong published tag target rejected on read-only retry.'
 
     foreach ($leak in @('msi-boundary','zip-utf16','sidecar-pem')) {
         $leaky = New-Fixture (Join-Path $testRoot "leak-$leak") -Leak $leak
