@@ -1,4 +1,4 @@
-param([object]$ComposerFixture, [string]$WixRoot = $env:WIX)
+param([string]$ComposerHandoffDirectory, [string]$WixRoot = $env:WIX)
 
 $ErrorActionPreference = 'Stop'
 
@@ -31,6 +31,64 @@ $oldStateExists = Test-Path 'Variable:\global:BuyerPublisherMockState'
 if ($oldStateExists) { $oldState = $global:BuyerPublisherMockState }
 
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+
+function Read-ComposerHandoff([string]$Directory) {
+    # This reader belongs only to the fixture harness, never the live publisher.
+    if (-not [IO.Path]::IsPathFullyQualified($Directory)) { throw 'Fixture handoff path is not absolute.' }
+    $handoff = Get-Item -LiteralPath $Directory -Force
+    $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/')
+    if (-not $handoff.PSIsContainer -or ($handoff.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $handoff.Name -cne 'composer-handoff' -or
+        -not $handoff.Parent.Parent.FullName.TrimEnd('\', '/').Equals($temp, [StringComparison]::OrdinalIgnoreCase) -or
+        $handoff.Parent.Name -cnotmatch '^(heat-authorization-tooling-[A-Za-z0-9_-]+|heat3-private-composer-test-[a-f0-9]{32})$' -or
+        ($handoff.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Fixture handoff is not in an owned temporary fixture directory.'
+    }
+    $entries = @(Get-ChildItem -LiteralPath $handoff.FullName -Force)
+    if ($entries.Count -ne 3 -or @($entries | Where-Object Name -cnotin @('buyer','archive','update-public-keyring.txt')).Count -ne 0 -or
+        @($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count -ne 0) {
+        throw 'Unexpected fixture handoff root inventory.'
+    }
+    $buyer = Join-Path $handoff.FullName 'buyer'
+    $archive = Join-Path $handoff.FullName 'archive'
+    foreach ($folder in @($buyer,$archive)) {
+        if (-not (Test-Path -LiteralPath $folder -PathType Container) -or
+            @(Get-ChildItem -LiteralPath $folder -Force | Where-Object {
+                $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            }).Count -ne 0) { throw 'Fixture handoff payload is not flat and regular.' }
+    }
+    $indexPath = Join-Path $archive 'archive-index.json'
+    $signaturePath = Join-Path $archive 'archive-index.sig.json'
+    $keyringPath = Join-Path $handoff.FullName 'update-public-keyring.txt'
+    if ((Get-Item -LiteralPath $indexPath).Length -gt 1048576 -or
+        (Get-Item -LiteralPath $keyringPath).Length -gt 16384) {
+        throw 'Fixture handoff metadata exceeds supported size.'
+    }
+    $index = Get-Content -LiteralPath $indexPath -Raw | ConvertFrom-Json
+    if ($index.product_id -cne '00000000000000000000000000000001' -or
+        $index.source_commit -cnotmatch '^[0-9a-f]{40}$' -or
+        $index.coordinator_commit -cnotmatch '^[0-9a-f]{40}$' -or
+        $index.version -cne '2.0.0' -or $index.seller_version -cne '0.1.0' -or
+        $index.source_run_id -cnotmatch '^[1-9][0-9]{0,18}$' -or @($index.bundles).Count -ne 2) {
+        throw 'Fixture handoff has an invalid reserved product or lineage.'
+    }
+    $tag = "heat3-$($index.product_id)-v2.0.0-lm-v0.1.0-$($index.source_commit.Substring(0,12))-r$($index.source_run_id)"
+    $buyerBundle = @($index.bundles | Where-Object product_profile -CEQ 'buyer')
+    $sellerBundle = @($index.bundles | Where-Object product_profile -CEQ 'seller')
+    if ($buyerBundle.Count -ne 1 -or $sellerBundle.Count -ne 1 -or
+        $buyerBundle[0].name -cne "$tag-buyer.zip" -or $sellerBundle[0].name -cne "$tag-seller.zip" -or
+        $index.archive_release_tag -cne $tag -or @(Get-ChildItem -LiteralPath $archive -Force).Count -ne 4) {
+        throw 'Fixture handoff signed archive inventory is invalid.'
+    }
+    return [pscustomobject]@{
+        Buyer = $buyer; ProductId = $index.product_id; Version = $index.version; SourceSha = $index.source_commit; CoordinatorSha = $index.coordinator_commit
+        UpdateKeyring = [IO.File]::ReadAllText($keyringPath); UpdateFingerprint = $index.update_keyring_fingerprint
+        BundlePath = Join-Path $archive $buyerBundle[0].name
+        IndexPath = $indexPath; SignaturePath = $signaturePath; BundleName = $buyerBundle[0].name
+        SellerBundleBytes = [IO.File]::ReadAllBytes((Join-Path $archive $sellerBundle[0].name))
+        Stage = $null
+    }
+}
 
 function New-Fixture([string]$Root, [ValidateSet('none','msi-boundary','zip-utf16','sidecar-pem')][string]$Leak = 'none') {
     $stage = Join-Path $Root 'stage'
@@ -356,6 +414,7 @@ try {
         & cargo build --manifest-path (Join-Path $PSScriptRoot 'heat3-update-manifest\Cargo.toml') --locked
         if ($LASTEXITCODE -ne 0) { throw 'Could not build the update-manifest test signer.' }
     }
+    $ComposerFixture = if ($ComposerHandoffDirectory) { Read-ComposerHandoff $ComposerHandoffDirectory } else { $null }
     $fixture = if ($null -ne $ComposerFixture) { $ComposerFixture } else { New-Fixture $testRoot }
     $index = Get-Content -LiteralPath $fixture.IndexPath -Raw | ConvertFrom-Json
     if ($null -ne $ComposerFixture) {

@@ -1,4 +1,4 @@
-param([string]$WixRoot = $env:WIX)
+param([string]$WixRoot = $env:WIX, [string]$HandoffDirectory)
 
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
@@ -12,6 +12,24 @@ if (-not $root.StartsWith($tempRoot + $prefix, [StringComparison]::OrdinalIgnore
     (Test-Path -LiteralPath $root)) {
     throw 'Could not allocate an owned private composer fixture directory.'
 }
+
+# An explicit handoff must be a new fixed-name child of an owned temporary
+# test directory. It is not a production archive or an upload destination.
+$splitHandoff = -not [string]::IsNullOrWhiteSpace($HandoffDirectory)
+if ($splitHandoff) {
+    if (-not [IO.Path]::IsPathFullyQualified($HandoffDirectory)) {
+        throw 'Fixture handoff must use an absolute temporary directory.'
+    }
+    $handoff = [IO.Path]::GetFullPath($HandoffDirectory).TrimEnd('\', '/')
+    $parent = Get-Item -LiteralPath ([IO.Path]::GetDirectoryName($handoff)) -Force
+    if ([IO.Path]::GetFileName($handoff) -cne 'composer-handoff' -or
+        -not $parent.PSIsContainer -or ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        -not $parent.Parent.FullName.TrimEnd('\', '/').Equals($tempRoot.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase) -or
+        $parent.Name -cnotmatch '^heat-authorization-tooling-[A-Za-z0-9_-]+$' -or
+        (Test-Path -LiteralPath $handoff)) {
+        throw 'Fixture handoff must be a new child of the dedicated authorization fixture temp root.'
+    }
+} else { $handoff = Join-Path $root 'composer-handoff' }
 
 $releaseRoot = $PSScriptRoot
 $artifactManifest = Join-Path $releaseRoot 'heat3-artifact-sign\Cargo.toml'
@@ -343,16 +361,35 @@ Add-Type -Path $Source -CompilerParameters $parameters
         $uploadRejected = $true
     }
     if (-not $uploadRejected) { throw 'Fixture archive reached production uploader admission.' }
-    $composerFixture = [pscustomobject]@{
-        Buyer = $buyerOutput; ProductId = $productId; Version = '2.0.0'; SourceSha = $sourceSha; CoordinatorSha = $coordinatorSha
-        UpdateKeyring = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING; UpdateFingerprint = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT
-        BundlePath = Join-Path $archiveOutput $buyerBundle[0].name
-        IndexPath = $archiveIndexPath; SignaturePath = $archiveSignaturePath; BundleName = $buyerBundle[0].name
-        SellerBundleBytes = [IO.File]::ReadAllBytes((Join-Path $archiveOutput $sellerBundle[0].name))
-        Stage = $null
+    # Retain exact fixture bytes across the authorization boundary. Only
+    # already-produced packages, the signed archive and public verification
+    # material are copied. The fixture credentials and PFX never leave root.
+    New-Item -ItemType Directory -Path $handoff -ErrorAction Stop | Out-Null
+    foreach ($pair in @(
+        @{ Source = $buyerOutput; Name = 'buyer' },
+        @{ Source = $archiveOutput; Name = 'archive' }
+    )) {
+        $dest = Join-Path $handoff $pair.Name
+        New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null
+        foreach ($file in @(Get-ChildItem -LiteralPath $pair.Source -Force)) {
+            if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Fixture handoff inventory is not flat and regular.'
+            }
+            $copy = Join-Path $dest $file.Name
+            Copy-Item -LiteralPath $file.FullName -Destination $copy -ErrorAction Stop
+            if ((Get-Sha256 $copy) -cne (Get-Sha256 $file.FullName)) {
+                throw 'Fixture handoff changed original package or archive bytes.'
+            }
+        }
     }
-    & (Join-Path $releaseRoot 'test-buyer-publisher.ps1') -ComposerFixture $composerFixture -WixRoot $WixRoot
-    Write-Output 'PASS: signed composer MSI and ZIP survived local fixture-only archive assembly, signed index, mock download and publication with byte continuity; production uploader refused fixture.'
+    [IO.File]::WriteAllText((Join-Path $handoff 'update-public-keyring.txt'),
+        $credentials.HEAT3_UPDATE_PUBLIC_KEYRING, [Text.UTF8Encoding]::new($false))
+    Write-Output 'PASS: signed fixture archive handed off with exact bytes and public verification material only.'
+    if (-not $splitHandoff) {
+        & (Join-Path $releaseRoot 'test-buyer-publisher.ps1') -ComposerHandoffDirectory $handoff -WixRoot $WixRoot
+        Write-Output 'PASS: signed composer MSI and ZIP survived local fixture-only archive assembly, signed index, mock download and publication with byte continuity; production uploader refused fixture.'
+    }
+
 } finally {
     foreach ($name in $environmentNames) { Set-ProcessEnvironment $name $originalValues[$name] }
     foreach ($certificate in $script:Certificates) {
