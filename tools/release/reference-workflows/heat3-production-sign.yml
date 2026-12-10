@@ -1,0 +1,409 @@
+name: HEAT3 production signing and private archive staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full lowercase commit SHA from the private main branch
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: heat3-production-sign
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Validate exact private source candidate
+    uses: ./.github/workflows/heat3-release-preflight.yml
+    with:
+      source_sha: ${{ inputs.source_sha }}
+    permissions:
+      actions: read
+      contents: read
+
+  post-approval-revalidation:
+    name: Sign, package, and stage the private archive
+    needs: preflight
+    runs-on: blacksmith-2vcpu-windows-2025
+    environment: production-sign
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - name: Require canonical coordinator main and matching coordinator SHA
+        shell: pwsh
+        env:
+          PREFLIGHT_COORDINATOR_SHA: ${{ needs.preflight.outputs.coordinator_sha }}
+        run: |
+          if ($env:GITHUB_REPOSITORY -cne 'Snidget-lab/releases' -or
+              $env:GITHUB_REF -cne 'refs/heads/main' -or
+              $env:GITHUB_SHA -cne $env:PREFLIGHT_COORDINATOR_SHA) {
+            throw 'The post-approval job must use the exact preflighted coordinator commit on main.'
+          }
+
+      - name: Check out the public coordinator without persisted credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Recheck production environment protections
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
+        run: |
+          & .\tools\release\assert-production-environments.ps1
+
+      - name: Create a fresh source-read-only App token
+        id: source-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HEAT3_SOURCE_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HEAT3_SOURCE_READ_APP_PRIVATE_KEY }}
+          owner: Snidget-lab
+          repositories: heat-toolkit
+          permission-actions: read
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Recheck that the exact source run and artifact remain eligible
+        id: source
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ steps.source-token.outputs.token }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
+          EXPECTED_SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          EXPECTED_SOURCE_RUN_ID: ${{ needs.preflight.outputs.source_run_id }}
+          EXPECTED_SOURCE_RUN_ATTEMPT: ${{ needs.preflight.outputs.source_run_attempt }}
+          EXPECTED_ARCHIVE_DATE: ${{ needs.preflight.outputs.archive_date }}
+          EXPECTED_ARTIFACT_ID: ${{ needs.preflight.outputs.artifact_id }}
+          EXPECTED_ARTIFACT_NAME: ${{ needs.preflight.outputs.artifact_name }}
+          EXPECTED_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.artifact_digest }}
+        run: |
+          $eligible = & .\tools\release\assert-source-eligibility.ps1 -SourceSha $env:EXPECTED_SOURCE_SHA
+          $expected = @{
+            SourceSha = $env:EXPECTED_SOURCE_SHA
+            SourceRunId = $env:EXPECTED_SOURCE_RUN_ID
+            SourceRunAttempt = $env:EXPECTED_SOURCE_RUN_ATTEMPT
+            ArchiveDate = $env:EXPECTED_ARCHIVE_DATE
+            ArtifactId = $env:EXPECTED_ARTIFACT_ID
+            ArtifactName = $env:EXPECTED_ARTIFACT_NAME
+            ArtifactDigest = $env:EXPECTED_ARTIFACT_DIGEST
+          }
+          foreach ($name in $expected.Keys) {
+            if ([string]$eligible.$name -cne [string]$expected[$name]) {
+              throw "The eligible source $name changed after preflight. Start a new preflight."
+            }
+          }
+          "archive_date=$($eligible.ArchiveDate)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Download the same private source artifact and enforce its GitHub digest
+        uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.artifact_id }}
+          github-token: ${{ steps.source-token.outputs.token }}
+          repository: Snidget-lab/heat-toolkit
+          run-id: ${{ needs.preflight.outputs.source_run_id }}
+          path: ${{ runner.temp }}/heat3-source-candidate
+          digest-mismatch: error
+
+      - name: Revalidate candidate inventory against preflight outputs
+        id: candidate
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          SOURCE_RUN_ID: ${{ needs.preflight.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.preflight.outputs.source_run_attempt }}
+          ARTIFACT_ID: ${{ needs.preflight.outputs.artifact_id }}
+          EXPECTED_PRODUCT_ID: ${{ vars.HEAT3_OFFLINE_EXPECTED_PRODUCT_ID }}
+          EXPECTED_INDEX_SHA256: ${{ needs.preflight.outputs.candidate_index_sha256 }}
+          EXPECTED_BUYER_VERSION: ${{ needs.preflight.outputs.buyer_version }}
+          EXPECTED_SELLER_VERSION: ${{ needs.preflight.outputs.seller_version }}
+        run: |
+          $candidate = & .\tools\release\assert-private-candidate-artifact.ps1 `
+            -CandidateDirectory (Join-Path $env:RUNNER_TEMP 'heat3-source-candidate') `
+            -SourceSha $env:SOURCE_SHA `
+            -SourceRunId $env:SOURCE_RUN_ID `
+            -SourceRunAttempt $env:SOURCE_RUN_ATTEMPT `
+            -ArtifactId $env:ARTIFACT_ID `
+            -ExpectedProductId $env:EXPECTED_PRODUCT_ID
+          if ($candidate.CandidateIndexSha256 -cne $env:EXPECTED_INDEX_SHA256 -or
+              $candidate.ProductId -cne $env:EXPECTED_PRODUCT_ID -or
+              $candidate.BuyerVersion -cne $env:EXPECTED_BUYER_VERSION -or
+              $candidate.SellerVersion -cne $env:EXPECTED_SELLER_VERSION) {
+            throw 'The post-approval candidate differs from the preflighted inventory or product identity.'
+          }
+          "candidate_index_sha256=$($candidate.CandidateIndexSha256)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "product_id=$($candidate.ProductId)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "buyer_version=$($candidate.BuyerVersion)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "seller_version=$($candidate.SellerVersion)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install the coordinator Rust toolchain
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: '1.90.0'
+
+      - name: Build coordinator-owned signing tools
+        shell: pwsh
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/heat3-coordinator-cargo-target
+        run: |
+          cargo build --manifest-path tools/release/heat3-artifact-sign/Cargo.toml --release --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Coordinator artifact signer build failed.' }
+          cargo build --manifest-path tools/release/heat3-update-manifest/Cargo.toml --release --locked
+          if ($LASTEXITCODE -ne 0) { throw 'Coordinator update-manifest signer build failed.' }
+
+      - name: Compose signed and product-isolated buyer/seller packages
+        id: compose
+        shell: pwsh
+        env:
+          CANDIDATE_DIR: ${{ runner.temp }}/heat3-source-candidate
+          OUTPUT_DIR: ${{ runner.temp }}/heat3-release-staging
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          SOURCE_RUN_ID: ${{ needs.preflight.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.preflight.outputs.source_run_attempt }}
+          SOURCE_ARTIFACT_ID: ${{ needs.preflight.outputs.artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.artifact_digest }}
+          CANDIDATE_INDEX_SHA256: ${{ steps.candidate.outputs.candidate_index_sha256 }}
+          COORDINATOR_SHA: ${{ needs.preflight.outputs.coordinator_sha }}
+          PRODUCT_ID: ${{ steps.candidate.outputs.product_id }}
+          BUYER_VERSION: ${{ steps.candidate.outputs.buyer_version }}
+          SELLER_VERSION: ${{ steps.candidate.outputs.seller_version }}
+          ARCHIVE_DATE: ${{ steps.source.outputs.archive_date }}
+          LICENSE_PUBLIC_KEYRING: ${{ vars.HEAT3_OFFLINE_PUBLIC_KEYRING }}
+          LICENSE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_LICENSE_KEYRING_FINGERPRINT }}
+          BUYER_ARTIFACT_PUBLIC_KEYS: ${{ vars.HEAT3_BUYER_ARTIFACT_PUBLIC_KEYS }}
+          BUYER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_BUYER_ARTIFACT_FINGERPRINT }}
+          BUYER_ARTIFACT_KEY_ID: ${{ vars.HEAT3_BUYER_ARTIFACT_KEY_ID }}
+          SELLER_ARTIFACT_PUBLIC_KEYS: ${{ vars.HEAT3_SELLER_ARTIFACT_PUBLIC_KEYS }}
+          SELLER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_SELLER_ARTIFACT_FINGERPRINT }}
+          SELLER_ARTIFACT_KEY_ID: ${{ vars.HEAT3_SELLER_ARTIFACT_KEY_ID }}
+          UPDATE_PUBLIC_KEYRING: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING }}
+          UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
+          UPDATE_PRIMARY_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
+          BUYER_AUTHENTICODE_PIN: ${{ vars.HEAT3_CODESIGN_CERT_SHA256 }}
+          SELLER_AUTHENTICODE_PIN: ${{ vars.HEAT_LICENSE_MANAGER_CODESIGN_CERT_SHA256 }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/heat3-coordinator-cargo-target
+          HEAT3_ARTIFACT_SIGNING_SEED: ${{ secrets.HEAT3_ARTIFACT_SIGNING_SEED }}
+          HEAT_LICENSE_MANAGER_ARTIFACT_SIGNING_SEED: ${{ secrets.HEAT_LICENSE_MANAGER_ARTIFACT_SIGNING_SEED }}
+          HEAT3_UPDATE_SIGNING_SEED: ${{ secrets.HEAT3_UPDATE_SIGNING_SEED }}
+          HEAT3_CODESIGN_SELF_SIGNED: '1'
+          HEAT3_CODESIGN_CERT_BASE64: ${{ secrets.HEAT3_CODESIGN_CERT_BASE64 }}
+          HEAT3_CODESIGN_CERT_PASSWORD: ${{ secrets.HEAT3_CODESIGN_CERT_PASSWORD }}
+          HEAT_LICENSE_MANAGER_CODESIGN_SELF_SIGNED: '1'
+          HEAT_LICENSE_MANAGER_CODESIGN_CERT_BASE64: ${{ secrets.HEAT_LICENSE_MANAGER_CODESIGN_CERT_BASE64 }}
+          HEAT_LICENSE_MANAGER_CODESIGN_CERT_PASSWORD: ${{ secrets.HEAT_LICENSE_MANAGER_CODESIGN_CERT_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WIX) -or -not (Test-Path -LiteralPath $env:WIX -PathType Container)) {
+            throw 'The pinned Blacksmith Windows runner must provide the WiX Toolset root.'
+          }
+          $artifactSigner = Join-Path $env:CARGO_TARGET_DIR 'release\heat3-artifact-sign.exe'
+          $updateSigner = Join-Path $env:CARGO_TARGET_DIR 'release\heat3-update-manifest.exe'
+          & .\tools\release\compose-private-candidate.ps1 `
+            -CandidateDirectory $env:CANDIDATE_DIR `
+            -OutputDirectory $env:OUTPUT_DIR `
+            -SourceSha $env:SOURCE_SHA `
+            -SourceRunId $env:SOURCE_RUN_ID `
+            -SourceRunAttempt $env:SOURCE_RUN_ATTEMPT `
+            -SourceArtifactId $env:SOURCE_ARTIFACT_ID `
+            -SourceArtifactDigest $env:SOURCE_ARTIFACT_DIGEST `
+            -ExpectedCandidateIndexSha256 $env:CANDIDATE_INDEX_SHA256 `
+            -CoordinatorSha $env:COORDINATOR_SHA `
+            -ExpectedProductId $env:PRODUCT_ID `
+            -LicensePublicKeyring $env:LICENSE_PUBLIC_KEYRING `
+            -LicenseKeyringFingerprint $env:LICENSE_KEYRING_FINGERPRINT `
+            -BuyerArtifactPublicKeys $env:BUYER_ARTIFACT_PUBLIC_KEYS `
+            -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
+            -BuyerArtifactKeyId $env:BUYER_ARTIFACT_KEY_ID `
+            -SellerArtifactPublicKeys $env:SELLER_ARTIFACT_PUBLIC_KEYS `
+            -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
+            -SellerArtifactKeyId $env:SELLER_ARTIFACT_KEY_ID `
+            -UpdatePublicKeyring $env:UPDATE_PUBLIC_KEYRING `
+            -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
+            -UpdatePrimaryKeyId $env:UPDATE_PRIMARY_KEY_ID `
+             -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+             -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL `
+            -ArchiveDate $env:ARCHIVE_DATE `
+            -WixRoot $env:WIX `
+            -ArtifactSignerPath $artifactSigner `
+            -UpdateManifestSignerPath $updateSigner
+
+      - name: Prepare the unpublished private archive bundles
+        id: archive
+        shell: pwsh
+        env:
+          BUYER_DIR: ${{ runner.temp }}/heat3-release-staging/buyer
+          SELLER_DIR: ${{ runner.temp }}/heat3-release-staging/seller
+          OUTPUT_DIR: ${{ runner.temp }}/heat3-private-archive
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          PRODUCT_ID: ${{ steps.candidate.outputs.product_id }}
+          BUYER_VERSION: ${{ steps.candidate.outputs.buyer_version }}
+          SELLER_VERSION: ${{ steps.candidate.outputs.seller_version }}
+          SOURCE_RUN_ID: ${{ needs.preflight.outputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ needs.preflight.outputs.source_run_attempt }}
+          SOURCE_ARTIFACT_ID: ${{ needs.preflight.outputs.artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.artifact_digest }}
+          COORDINATOR_SHA: ${{ needs.preflight.outputs.coordinator_sha }}
+          CANDIDATE_INDEX_SHA256: ${{ steps.candidate.outputs.candidate_index_sha256 }}
+          LICENSE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_LICENSE_KEYRING_FINGERPRINT }}
+          BUYER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_BUYER_ARTIFACT_FINGERPRINT }}
+          SELLER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_SELLER_ARTIFACT_FINGERPRINT }}
+          UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
+          UPDATE_MANIFEST_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
+        run: |
+          & .\tools\release\prepare-private-archive.ps1 `
+            -BuyerDirectory $env:BUYER_DIR `
+            -SellerDirectory $env:SELLER_DIR `
+            -OutputDirectory $env:OUTPUT_DIR `
+            -SourceSha $env:SOURCE_SHA `
+            -ProductId $env:PRODUCT_ID `
+            -Version $env:BUYER_VERSION `
+            -SellerVersion $env:SELLER_VERSION `
+            -SourceRunId $env:SOURCE_RUN_ID `
+            -SourceRunAttempt $env:SOURCE_RUN_ATTEMPT `
+            -SourceArtifactId $env:SOURCE_ARTIFACT_ID `
+            -SourceArtifactDigest $env:SOURCE_ARTIFACT_DIGEST `
+            -CoordinatorSha $env:COORDINATOR_SHA `
+            -CandidateIndexSha256 $env:CANDIDATE_INDEX_SHA256 `
+            -LicenseKeyringFingerprint $env:LICENSE_KEYRING_FINGERPRINT `
+            -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
+            -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
+            -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
+            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID `
+            -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+            -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL
+
+      - name: Sign the exact private archive index
+        shell: pwsh
+        env:
+          ARCHIVE_DIR: ${{ runner.temp }}/heat3-private-archive
+          PRODUCT_ID: ${{ steps.candidate.outputs.product_id }}
+          BUYER_VERSION: ${{ steps.candidate.outputs.buyer_version }}
+          UPDATE_PUBLIC_KEYRING: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING }}
+          UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
+          UPDATE_PRIMARY_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          UPDATE_SIGNING_SEED: ${{ secrets.HEAT3_UPDATE_SIGNING_SEED }}
+          UPDATE_MANIFEST_SIGNER: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-update-manifest.exe
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+        run: |
+          $index = Join-Path $env:ARCHIVE_DIR 'archive-index.json'
+          $buyerRepository = "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY"
+          $allowedUrlRules = "github.com|/$buyerRepository/releases/"
+          $signature = Join-Path $env:ARCHIVE_DIR 'archive-index.sig.json'
+          & $env:UPDATE_MANIFEST_SIGNER sign-archive-index `
+            --index $index `
+            --signature $signature `
+            --product-id $env:PRODUCT_ID `
+            --version $env:BUYER_VERSION `
+            --repository $buyerRepository `
+            --keyring $env:UPDATE_PUBLIC_KEYRING `
+            --keyring-fingerprint $env:UPDATE_KEYRING_FINGERPRINT `
+            --primary-key-id $env:UPDATE_PRIMARY_KEY_ID `
+            --allowed-url-rules $allowedUrlRules
+          if ($LASTEXITCODE -ne 0) { throw 'Private archive index signing failed.' }
+          & $env:UPDATE_MANIFEST_SIGNER verify-archive-index `
+            --index $index `
+            --signature $signature `
+            --product-id $env:PRODUCT_ID `
+            --version $env:BUYER_VERSION `
+            --repository $buyerRepository `
+            --keyring $env:UPDATE_PUBLIC_KEYRING `
+            --keyring-fingerprint $env:UPDATE_KEYRING_FINGERPRINT `
+            --primary-key-id $env:UPDATE_PRIMARY_KEY_ID `
+            --allowed-url-rules $allowedUrlRules
+          if ($LASTEXITCODE -ne 0) { throw 'Private archive index signature verification failed.' }
+
+      - name: Validate the private archive locally before creating a write token
+        shell: pwsh
+        env:
+          ARCHIVE_DIR: ${{ runner.temp }}/heat3-private-archive
+          HEAT3_UPDATE_PUBLIC_KEYRING: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING }}
+          HEAT3_UPDATE_MANIFEST_SIGNER: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-update-manifest.exe
+          LICENSE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_LICENSE_KEYRING_FINGERPRINT }}
+          BUYER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_BUYER_ARTIFACT_FINGERPRINT }}
+          SELLER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_SELLER_ARTIFACT_FINGERPRINT }}
+          UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
+          UPDATE_MANIFEST_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
+        run: |
+          & .\tools\release\publish-private-archive.ps1 `
+            -ArchiveDirectory $env:ARCHIVE_DIR `
+            -Repository 'Snidget-lab/heat-toolkit' `
+            -LicenseKeyringFingerprint $env:LICENSE_KEYRING_FINGERPRINT `
+            -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
+            -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
+            -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
+            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID `
+            -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+            -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL `
+            -LocalValidationOnly
+
+      - name: Create a private-archive-only App write token
+        id: private-archive-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.HEAT3_PRIVATE_ARCHIVE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HEAT3_PRIVATE_ARCHIVE_APP_PRIVATE_KEY }}
+          owner: Snidget-lab
+          repositories: heat-toolkit
+          permission-contents: write
+
+      - name: Upload and verify the unpublished private archive
+        shell: pwsh
+        env:
+          HEAT3_PRIVATE_ARCHIVE_TOKEN: ${{ steps.private-archive-token.outputs.token }}
+          HEAT3_UPDATE_PUBLIC_KEYRING: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING }}
+          HEAT3_UPDATE_MANIFEST_SIGNER: ${{ runner.temp }}/heat3-coordinator-cargo-target/release/heat3-update-manifest.exe
+          ARCHIVE_DIR: ${{ runner.temp }}/heat3-private-archive
+          LICENSE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_LICENSE_KEYRING_FINGERPRINT }}
+          BUYER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_BUYER_ARTIFACT_FINGERPRINT }}
+          SELLER_ARTIFACT_KEY_FINGERPRINT: ${{ vars.HEAT3_SELLER_ARTIFACT_FINGERPRINT }}
+          UPDATE_KEYRING_FINGERPRINT: ${{ vars.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT }}
+          UPDATE_MANIFEST_KEY_ID: ${{ vars.HEAT3_UPDATE_PRIMARY_KEY_ID }}
+          HEAT3_BUYER_FEED_REPOSITORY: ${{ vars.HEAT3_BUYER_FEED_REPOSITORY }}
+          HEAT3_BUYER_FEED_URL: ${{ vars.HEAT3_BUYER_FEED_URL }}
+        run: |
+          & .\tools\release\publish-private-archive.ps1 `
+            -ArchiveDirectory $env:ARCHIVE_DIR `
+            -Repository 'Snidget-lab/heat-toolkit' `
+            -LicenseKeyringFingerprint $env:LICENSE_KEYRING_FINGERPRINT `
+            -BuyerArtifactKeyFingerprint $env:BUYER_ARTIFACT_KEY_FINGERPRINT `
+            -SellerArtifactKeyFingerprint $env:SELLER_ARTIFACT_KEY_FINGERPRINT `
+            -UpdateKeyringFingerprint $env:UPDATE_KEYRING_FINGERPRINT `
+            -UpdateManifestKeyId $env:UPDATE_MANIFEST_KEY_ID `
+            -BuyerRepository "Snidget-lab/$env:HEAT3_BUYER_FEED_REPOSITORY" `
+            -BuyerReleaseUrl $env:HEAT3_BUYER_FEED_URL
+
+      - name: Record the operator and private staging result
+        shell: pwsh
+        env:
+          OPERATOR: ${{ github.actor }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+        run: |
+          "operator=$env:OPERATOR" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "coordinator_run_id=$env:WORKFLOW_RUN_ID" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          'The approved source candidate was signed, packaged, and read back from the unpublished private archive.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          'This workflow does not publish buyer artifacts or create public release tags.' | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Always clean signer temporary files
+        if: always()
+        shell: pwsh
+        run: |
+          & .\tools\release\cleanup-production-sign-temp.ps1 -RunnerTemp $env:RUNNER_TEMP

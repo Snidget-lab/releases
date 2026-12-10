@@ -1,0 +1,20 @@
+[package]
+name = "heat3-artifact-sign"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+description = "Coordinator-side signing and verification for HEAT3 executable artifacts"
+
+[workspace]
+
+[dependencies]
+ed25519-dalek = "=3.0.0"
+sha2 = "=0.11.1"
+zeroize = "=1.9.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+getrandom = "=0.4.3"

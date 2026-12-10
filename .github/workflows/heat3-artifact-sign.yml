@@ -1,0 +1,100 @@
+name: HEAT3 coordinator release-tooling checks
+
+# Required check: do not path-filter PRs, including documentation-only changes.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: heat3-artifact-sign-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  signer-checks:
+    name: Test coordinator release tooling on Windows
+    runs-on: blacksmith-2vcpu-windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Check out the coordinator without persisted credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install the crate MSRV with formatting and lint components
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          toolchain: '1.90.0'
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        shell: pwsh
+        run: cargo fmt --manifest-path tools/release/heat3-artifact-sign/Cargo.toml --all -- --check
+
+      - name: Run Clippy
+        shell: pwsh
+        run: cargo clippy --manifest-path tools/release/heat3-artifact-sign/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Run unit and CLI contract tests
+        shell: pwsh
+        run: cargo test --manifest-path tools/release/heat3-artifact-sign/Cargo.toml --locked
+
+      - name: Check update manifest signer formatting
+        shell: pwsh
+        run: cargo fmt --manifest-path tools/release/heat3-update-manifest/Cargo.toml --all -- --check
+
+      - name: Run update manifest signer Clippy
+        shell: pwsh
+        run: cargo clippy --manifest-path tools/release/heat3-update-manifest/Cargo.toml --locked --all-targets -- -D warnings
+
+      - name: Run update manifest signer protocol tests
+        shell: pwsh
+        run: cargo test --manifest-path tools/release/heat3-update-manifest/Cargo.toml --locked
+
+      - name: Check update manifest signer CLI help
+        shell: pwsh
+        run: cargo run --manifest-path tools/release/heat3-update-manifest/Cargo.toml --locked -- --help
+
+      - name: Run private archive and mocked uploader fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-private-archive.ps1
+
+      - name: Run buyer-only publication and mocked API fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-buyer-publisher.ps1
+
+      - name: Test separate production-publish workflow contract
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-production-publish-workflow.ps1
+
+      - name: Test opaque release authorization without credentials
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-release-authorization-workflow.ps1
+
+      - name: Test exact source eligibility and retry identity
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-source-eligibility.ps1
+
+      - name: Test production environment protection contract
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-production-environments.ps1
+
+      - name: Test protected signing workflow and safe cleanup
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-production-sign-workflow.ps1
+
+      - name: Build and inspect buyer/seller MSI and ZIP fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-package-layout.ps1
+
+      - name: Verify pinned Authenticode for synthetic buyer/seller fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-pinned-authenticode.ps1
+
+      - name: Compose isolated buyer/seller packages from protected PE fixtures
+        shell: pwsh
+        run: pwsh -NoLogo -NoProfile -File tools/release/test-private-candidate-composer.ps1

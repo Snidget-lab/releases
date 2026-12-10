@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="$(var.ProductName)" Language="1049"
+           Version="$(var.ProductVersion)" Manufacturer="HEAT Toolkit"
+           UpgradeCode="$(var.ProductUpgradeCode)">
+    <Package InstallerVersion="200" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."
+                  Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Feature Id="MainFeature" Title="$(var.ProductName)" Level="1">
+      <ComponentRef Id="ApplicationFiles" />
+      <ComponentRef Id="IntegrityFile" />
+      <?ifdef ProductUpdateHelper?>
+      <ComponentRef Id="UpdateHelperFile" />
+      <?endif?>
+    </Feature>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="$(var.InstallDirectoryName)">
+          <Component Id="ApplicationFiles" Guid="*" Win64="yes">
+            <File Id="product_exe" Source="$(var.ProductExe)" Name="$(var.ProductExeName)" KeyPath="yes" />
+          </Component>
+          <Component Id="IntegrityFile" Guid="*" Win64="yes">
+            <File Id="product_integrity" Source="$(var.ProductIntegrity)" Name="$(var.ProductExeName).integrity" KeyPath="yes" />
+          </Component>
+          <?ifdef ProductUpdateHelper?>
+          <Component Id="UpdateHelperFile" Guid="*" Win64="yes">
+            <File Id="product_update_helper" Source="$(var.ProductUpdateHelper)" Name="heat-update-helper.exe" KeyPath="yes" />
+          </Component>
+          <?endif?>
+        </Directory>
+      </Directory>
+    </Directory>
+    <UI>
+      <UIRef Id="WixUI_InstallDir" />
+    </UI>
+  </Product>
+</Wix>
