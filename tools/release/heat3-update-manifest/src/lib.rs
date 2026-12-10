@@ -868,6 +868,8 @@ mod tests {
         let (seed, mut profile) = fixture_key();
         profile.product_id = "00000000000000000000000000000001".into();
         profile.version = "2.0.0".into();
+        profile.repository = "Snidget-lab/releases".into();
+        profile.allowed_url_rules = "github.com|/Snidget-lab/releases/releases/".into();
         let asset = b"synthetic Authenticode-final MSI bytes for client verifier interoperability";
         let manifest = sign_manifest(asset, &profile, &seed, "2026-12-09T12:00:00Z").unwrap();
         std::fs::write(root.join("heat3_povorotnik-2.0.0.msi"), asset).unwrap();
