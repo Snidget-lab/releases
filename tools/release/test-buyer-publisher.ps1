@@ -1,3 +1,5 @@
+param([object]$ComposerFixture, [string]$WixRoot = $env:WIX)
+
 $ErrorActionPreference = 'Stop'
 
 $publisher = Join-Path $PSScriptRoot 'publish-buyer-release.ps1'
@@ -341,8 +343,24 @@ try {
         & cargo build --manifest-path (Join-Path $PSScriptRoot 'heat3-update-manifest\Cargo.toml') --locked
         if ($LASTEXITCODE -ne 0) { throw 'Could not build the update-manifest test signer.' }
     }
-    $fixture = New-Fixture $testRoot
+    $fixture = if ($null -ne $ComposerFixture) { $ComposerFixture } else { New-Fixture $testRoot }
     $index = Get-Content -LiteralPath $fixture.IndexPath -Raw | ConvertFrom-Json
+    if ($null -ne $ComposerFixture) {
+        if ($fixture.ProductId -cne '00000000000000000000000000000001' -or $index.product_id -cne $fixture.ProductId -or
+            $index.version -cne $version -or $index.seller_version -cne $sellerVersion) {
+            throw 'Composer handoff is not the reserved local test product.'
+        }
+        $sourceSha = [string]$index.source_commit
+        $runId = [string]$index.source_run_id
+        $sourceArtifactId = [string]$index.source_artifact_id
+        $sourceArtifactDigest = [string]$index.source_artifact_digest
+        $candidateIndexSha = [string]$index.candidate_index_sha256
+        $coordinatorSha = [string]$index.coordinator_commit
+        $licenseFingerprint = [string]$index.license_keyring_fingerprint
+        $artifactFingerprint = [string]$index.buyer_artifact_key_fingerprint
+        $updateKeyId = [string]$index.update_manifest_key_id
+        $env:HEAT3_UPDATE_PUBLIC_KEYRING = $fixture.UpdateKeyring
+    }
     $fixture | Add-Member -NotePropertyName IndexTag -NotePropertyValue $index.archive_release_tag -Force
     $originalHashes = @{}
     foreach ($name in @("heat3_povorotnik-$version.msi","heat3_povorotnik-$version-20261209.zip",'update-manifest-v1.json')) {
@@ -372,6 +390,23 @@ try {
         }
     }
     Write-Output 'PASS: signed private archive staged without requesting seller bytes; original bundle and buyer payload hashes preserved.'
+    if ($null -ne $ComposerFixture) {
+        . (Join-Path $PSScriptRoot 'buyer-disclosure.ps1')
+        Assert-BuyerMsiDisclosure $index (Join-Path $fixture.Stage "buyer/heat3_povorotnik-$version.msi") `
+            (Join-Path $fixture.Stage 'verify-payload/heat3_povorotnik.exe') `
+            (Join-Path $fixture.Stage 'verify-payload/heat3_povorotnik.exe.integrity') $WixRoot
+        # A non-fixture invocation must fail before touching even the mock API.
+        $before = $global:BuyerPublisherMockState.Calls.Count
+        $rejected = $false
+        try { Invoke-Publisher $fixture Validate | Out-Null }
+        catch {
+            if ($_.Exception.Message -cne 'Reserved fixture Product ID cannot enter production buyer publication.') { throw }
+            $rejected = $true
+        }
+        if (-not $rejected -or $global:BuyerPublisherMockState.Calls.Count -ne $before) {
+            throw 'Composer fixture reached production buyer admission.'
+        }
+    }
 
     Set-Mock $fixture 'upload-failure-once'
     $failedAsExpected = $false
@@ -439,6 +474,10 @@ try {
         throw 'Exact published retry performed a public mutation.'
     }
     Write-Output 'PASS: interrupted uploads resume exactly, publish with make_latest=false, and exact retries are read-only.'
+    if ($null -ne $ComposerFixture) {
+        Write-Output 'PASS: same signed composer MSI, ZIP and manifest reached mock public assets unchanged.'
+        return
+    }
 
     Set-Mock $fixture 'wrong-private-target'
     $wrongTargetRejected = $false

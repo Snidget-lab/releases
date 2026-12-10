@@ -5,7 +5,7 @@ use heat3_artifact_sign::{publisher_fingerprint, PublicKeys, Target};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-const PRODUCT_ID: &str = "1234567890abcdef1234567890abcdef";
+const PRODUCT_ID: &str = "00000000000000000000000000000001";
 
 fn main() -> Result<(), String> {
     let args = env::args().skip(1).collect::<Vec<_>>();

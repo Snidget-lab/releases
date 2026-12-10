@@ -135,7 +135,7 @@ Add-Type -Path $Source -CompilerParameters $parameters
         @{ Name = 'HEAT3_UPDATE_SIGNING_SEED'; Source = 'HEAT3_UPDATE_SIGNING_SEED' }
     )) { Set-ProcessEnvironment $mapping.Name $credentials[$mapping.Source] }
 
-    $productId = '1234567890abcdef1234567890abcdef'
+    $productId = '00000000000000000000000000000001'
     $fileSpecs = @(
         [pscustomobject]@{ Profile = 'buyer'; Path = 'buyer/heat3_povorotnik.exe' },
         [pscustomobject]@{ Profile = 'buyer'; Path = 'buyer/heat-update-helper.exe' },
@@ -151,8 +151,8 @@ Add-Type -Path $Source -CompilerParameters $parameters
             size_bytes = [long]$item.Length
         }
     }
-    $sourceSha = 'a' * 40
-    $sourceRunId = '48216620298'
+    $sourceSha = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(20)).ToLowerInvariant()
+    $sourceRunId = '731946028571803216'
     $sourceRunAttempt = '1'
     $artifactId = '9001'
     $candidateIndex = [ordered]@{
@@ -288,7 +288,7 @@ Add-Type -Path $Source -CompilerParameters $parameters
     $privateArchiveRejectedFixture = $false
     try { & (Join-Path $releaseRoot 'prepare-private-archive.ps1') @archiveArguments | Out-Null }
     catch {
-        if ($_.Exception.Message -notlike 'The buyer provenance does not match*') { throw }
+        if ($_.Exception.Message -cne 'Reserved fixture Product ID requires fixture-only local archive preparation, and vice versa.') { throw }
         $privateArchiveRejectedFixture = $true
     }
     if (-not $privateArchiveRejectedFixture -or (Test-Path -LiteralPath $archiveOutput)) {
@@ -302,7 +302,48 @@ Add-Type -Path $Source -CompilerParameters $parameters
         '--allowed-url-rules', 'github.com|/Snidget-lab/releases/releases/')
     & $updateSigner @updateVerify | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Final synthetic buyer update manifest verification failed.' }
-    Write-Output 'PASS: composer emitted separate fixture-only buyer and seller packages, verified signatures, update manifest, provenance, checksums, and rejected fixture input from production validation and private archive creation.'
+    # Local-only assembly retains fixture_only=true in both provenance
+    # files. No real private release is created or fetched.
+    & (Join-Path $releaseRoot 'prepare-private-archive.ps1') @archiveArguments -FixtureOnly | Out-Null
+    $archiveIndexPath = Join-Path $archiveOutput 'archive-index.json'
+    $archiveSignaturePath = Join-Path $archiveOutput 'archive-index.sig.json'
+    & $updateSigner sign-archive-index --index $archiveIndexPath --signature $archiveSignaturePath `
+        --product-id $productId --version '2.0.0' --repository 'Snidget-lab/releases' `
+        --keyring $credentials.HEAT3_UPDATE_PUBLIC_KEYRING --keyring-fingerprint $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT `
+        --primary-key-id $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID --allowed-url-rules 'github.com|/Snidget-lab/releases/releases/' `
+        --signing-seed-env 'HEAT3_UPDATE_SIGNING_SEED' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture archive index signing failed.' }
+    $archiveIndex = Get-Content -LiteralPath $archiveIndexPath -Raw | ConvertFrom-Json
+    $buyerBundle = @($archiveIndex.bundles | Where-Object product_profile -CEQ 'buyer')
+    $sellerBundle = @($archiveIndex.bundles | Where-Object product_profile -CEQ 'seller')
+    if ($buyerBundle.Count -ne 1 -or $sellerBundle.Count -ne 1) { throw 'Fixture archive does not contain both profile bundles.' }
+
+    $uploadRejected = $false
+    try {
+        & (Join-Path $releaseRoot 'publish-private-archive.ps1') -ArchiveDirectory $archiveOutput `
+            -LicenseKeyringFingerprint $credentials.HEAT3_LICENSE_KEYRING_FINGERPRINT `
+            -BuyerArtifactKeyFingerprint $credentials.HEAT3_BUYER_ARTIFACT_FINGERPRINT `
+            -SellerArtifactKeyFingerprint $credentials.HEAT3_SELLER_ARTIFACT_FINGERPRINT `
+            -UpdateKeyringFingerprint $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT `
+            -UpdateManifestKeyId $credentials.HEAT3_UPDATE_PRIMARY_KEY_ID `
+            -BuyerRepository 'Snidget-lab/releases' -BuyerReleaseUrl 'https://github.com/Snidget-lab/releases/releases/' `
+            -UpdatePublicKeyring $credentials.HEAT3_UPDATE_PUBLIC_KEYRING -UpdateManifestSignerPath $updateSigner `
+            -LocalValidationOnly | Out-Null
+    } catch {
+        if ($_.Exception.Message -cne 'Reserved fixture Product ID cannot enter the private production archive uploader.') { throw }
+        $uploadRejected = $true
+    }
+    if (-not $uploadRejected) { throw 'Fixture archive reached production uploader admission.' }
+    $composerFixture = [pscustomobject]@{
+        Buyer = $buyerOutput; ProductId = $productId; Version = '2.0.0'; SourceSha = $sourceSha; CoordinatorSha = $coordinatorSha
+        UpdateKeyring = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING; UpdateFingerprint = $credentials.HEAT3_UPDATE_PUBLIC_KEYRING_FINGERPRINT
+        BundlePath = Join-Path $archiveOutput $buyerBundle[0].name
+        IndexPath = $archiveIndexPath; SignaturePath = $archiveSignaturePath; BundleName = $buyerBundle[0].name
+        SellerBundleBytes = [IO.File]::ReadAllBytes((Join-Path $archiveOutput $sellerBundle[0].name))
+        Stage = $null
+    }
+    & (Join-Path $releaseRoot 'test-buyer-publisher.ps1') -ComposerFixture $composerFixture -WixRoot $WixRoot
+    Write-Output 'PASS: signed composer MSI and ZIP survived local fixture-only archive assembly, signed index, mock download and publication with byte continuity; production uploader refused fixture.'
 } finally {
     foreach ($name in $environmentNames) { Set-ProcessEnvironment $name $originalValues[$name] }
     foreach ($certificate in $script:Certificates) {

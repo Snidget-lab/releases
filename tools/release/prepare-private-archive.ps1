@@ -19,10 +19,16 @@ param(
     [Parameter(Mandatory = $true)][string]$UpdateManifestKeyId,
     [Parameter(Mandatory = $true)][string]$BuyerRepository,
     [Parameter(Mandatory = $true)][string]$BuyerReleaseUrl,
-    [ValidateSet('refs/heads/main')][string]$SourceRef = 'refs/heads/main'
+    [ValidateSet('refs/heads/main')][string]$SourceRef = 'refs/heads/main',
+    [switch]$FixtureOnly
 )
 
 $ErrorActionPreference = 'Stop'
+# Explicit local-only fixture archive; never turn fixture provenance into
+# production provenance. The actual upload script refuses this product.
+if ([bool]$FixtureOnly -ne ($ProductId -ceq '00000000000000000000000000000001')) {
+    throw 'Reserved fixture Product ID requires fixture-only local archive preparation, and vice versa.'
+}
 if ($BuyerRepository -cne 'Snidget-lab/releases' -or
     $BuyerReleaseUrl -cne 'https://github.com/Snidget-lab/releases/releases/') {
     throw 'Buyer destination must be the approved shared public release feed.'
@@ -74,7 +80,7 @@ function Assert-Provenance([string]$Path, [string]$Application, [string]$Sha, [s
         $provenance.coordinator_commit -cne $CoordinatorSha -or
         $provenance.candidate_index_sha256 -cne $CandidateIndexSha256 -or
         $provenance.source_commit_kind -cne 'verified_source_candidate_artifact' -or
-        $provenance.fixture_only -ne $false) {
+        $provenance.fixture_only -ne [bool]$FixtureOnly) {
         throw "The $Application provenance does not match the exact verified source artifact and coordinator build."
     }
     if ($Application -ceq 'buyer') {

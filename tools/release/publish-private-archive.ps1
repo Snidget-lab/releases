@@ -218,6 +218,9 @@ function Assert-ArchiveInput([string]$Directory) {
         --primary-key-id $UpdateManifestKeyId `
         --allowed-url-rules $allowedUrlRules
     if ($LASTEXITCODE -ne 0) { throw 'Private archive index signature verification failed.' }
+    if ($index.product_id -ceq '00000000000000000000000000000001') {
+        throw 'Reserved fixture Product ID cannot enter the private production archive uploader.'
+    }
     if ($index.schema_version -ne 4 -or $index.source_repository -cne 'Snidget-lab/heat-toolkit' -or
         $index.source_ref -cne 'refs/heads/main' -or $index.source_commit -cnotmatch '^[0-9a-f]{40}$' -or
         $index.coordinator_repository -cne 'Snidget-lab/releases' -or

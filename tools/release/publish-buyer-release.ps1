@@ -731,6 +731,9 @@ if ($ExpectedProductId -cnotmatch '^(?!0{32}$)[0-9a-f]{32}$' -or
     $UpdateKeyringFingerprint -cnotmatch '^[0-9a-f]{64}$') {
     throw 'Expected product identity or trust fingerprints are not canonical.'
 }
+if (-not $FixtureOnly -and $ExpectedProductId -ceq '00000000000000000000000000000001') {
+    throw 'Reserved fixture Product ID cannot enter production buyer publication.'
+}
 if ($FixtureOnly) {
     $httpCommand = Get-Command Invoke-WebRequest -ErrorAction SilentlyContinue
     if ($ExpectedProductId -cne '00000000000000000000000000000001' -or
