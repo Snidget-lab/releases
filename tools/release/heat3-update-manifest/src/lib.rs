@@ -835,7 +835,8 @@ mod tests {
         coordinator_profile.allowed_url_rules = "github.com|/Snidget-lab/releases/releases/".into();
         assert!(validate_profile(&coordinator_profile).is_ok());
         coordinator_profile.repository = "Snidget-lab/heat-toolkit".into();
-        coordinator_profile.allowed_url_rules = "github.com|/Snidget-lab/heat-toolkit/releases/".into();
+        coordinator_profile.allowed_url_rules =
+            "github.com|/Snidget-lab/heat-toolkit/releases/".into();
         assert!(matches!(
             validate_profile(&coordinator_profile),
             Err(ManifestError::InvalidProfile)
